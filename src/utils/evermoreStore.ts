@@ -10,6 +10,7 @@ import {
   setDoc,
   Unsubscribe,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 
@@ -35,6 +36,8 @@ export interface UserWalletData {
   transactions: TransactionEntry[];
   watchedVideoIds: string[];
   accountTier: 'Starter' | 'Silver' | 'Gold VIP';
+  referralCode: string;
+  referredBy: string | null;
   createdAt: string;
 }
 
@@ -109,7 +112,7 @@ export interface SupportThread {
 export const DEFAULT_COMPANY_BANK: CompanyBankDetails = {
   bankName: 'Moniepoint MFB',
   accountNumber: '8104927361',
-  accountName: 'EverMore Technologies Ltd',
+  accountName: 'INCOME-PRO Technologies Ltd',
 };
 
 export const DEFAULT_COMMUNITY_LINKS: CommunityLinks = {
@@ -122,8 +125,95 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
   proPrice: 10000,
 };
 
+export const REFERRAL_REWARD_AMOUNT = 3500;
+
+export function generateReferralCode(uid: string): string {
+  let hash = 0;
+  for (let i = 0; i < uid.length; i += 1) {
+    hash = (hash * 31 + uid.charCodeAt(i)) >>> 0;
+  }
+  const partA = hash.toString(36).toUpperCase().padStart(4, 'X').slice(0, 4);
+  const partB = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'P');
+  return `IP-${partA}${partB}`;
+}
+
 export function deriveFirebaseAuthPassword(pin: string): string {
   return `EM#${pin.trim()}`;
+}
+
+export interface CachedUserSession {
+  uid: string;
+  name: string;
+  email: string;
+  balance: number;
+  createdAt: string;
+}
+
+const SESSION_CACHE_KEY = 'incomepro_active_session_v1';
+let pendingRegistrationName: string | null = null;
+let registrationInProgress = false;
+
+export function setRegistrationState(inProgress: boolean, name?: string): void {
+  registrationInProgress = inProgress;
+  pendingRegistrationName = inProgress && name ? name.trim() : null;
+}
+
+export function isRegistrationInProgress(): boolean {
+  return registrationInProgress;
+}
+
+export function getPendingRegistrationName(): string | null {
+  return pendingRegistrationName;
+}
+
+export function loadCachedSession(): CachedUserSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedUserSession>;
+    if (
+      typeof parsed.uid === 'string' &&
+      parsed.uid &&
+      typeof parsed.email === 'string' &&
+      parsed.email
+    ) {
+      return {
+        uid: parsed.uid,
+        name:
+          typeof parsed.name === 'string' && parsed.name.trim()
+            ? parsed.name
+            : parsed.email.split('@')[0],
+        email: parsed.email,
+        balance: typeof parsed.balance === 'number' ? parsed.balance : 0,
+        createdAt:
+          typeof parsed.createdAt === 'string'
+            ? parsed.createdAt
+            : new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedSession(session: CachedUserSession): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearCachedSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SESSION_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function compressReceiptFile(file: File): Promise<string | undefined> {
@@ -173,6 +263,13 @@ export async function ensureUserWallet(
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data();
+      const existingReferralCode =
+        typeof data.referralCode === 'string' && data.referralCode.trim()
+          ? data.referralCode.trim().toUpperCase()
+          : generateReferralCode(uid);
+      if (typeof data.referralCode !== 'string' || !data.referralCode.trim()) {
+        updateDoc(userRef, { referralCode: existingReferralCode }).catch(() => {});
+      }
       return {
         uid,
         name: typeof data.name === 'string' ? data.name : name,
@@ -192,6 +289,8 @@ export async function ensureUserWallet(
           data.accountTier === 'Silver' || data.accountTier === 'Gold VIP'
             ? data.accountTier
             : 'Starter',
+        referralCode: existingReferralCode,
+        referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
         createdAt:
           typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
       };
@@ -211,6 +310,8 @@ export async function ensureUserWallet(
       transactions: [],
       watchedVideoIds: [],
       accountTier: 'Starter',
+      referralCode: generateReferralCode(uid),
+      referredBy: null,
       createdAt: new Date().toISOString(),
     };
 
@@ -250,6 +351,11 @@ export function subscribeUserWallet(
           data.accountTier === 'Silver' || data.accountTier === 'Gold VIP'
             ? data.accountTier
             : 'Starter',
+        referralCode:
+          typeof data.referralCode === 'string' && data.referralCode.trim()
+            ? data.referralCode.trim().toUpperCase()
+            : generateReferralCode(uid),
+        referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
         createdAt:
           typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
       });
@@ -258,6 +364,83 @@ export function subscribeUserWallet(
       handleFirestoreError(error, OperationType.GET, userPath);
     }
   );
+}
+
+export async function applyReferralReward(
+  newUserUid: string,
+  newUserName: string,
+  rawReferralCode: string
+): Promise<boolean> {
+  const cleaned = rawReferralCode.trim().toUpperCase();
+  if (!cleaned) return false;
+
+  const candidateCodes = cleaned.startsWith('IP-')
+    ? [cleaned]
+    : [cleaned, `IP-${cleaned}`];
+
+  try {
+    const newUserRef = doc(db, 'users', newUserUid);
+    const newUserSnap = await getDoc(newUserRef);
+    if (newUserSnap.exists() && newUserSnap.data().referredBy) {
+      return false;
+    }
+
+    let matchedReferrer: { id: string; data: Record<string, unknown> } | null = null;
+    for (const code of candidateCodes) {
+      const q = query(collection(db, 'users'), where('referralCode', '==', code));
+      const snap = await getDocs(q);
+      const found = snap.docs.find((d) => d.id !== newUserUid);
+      if (found) {
+        matchedReferrer = { id: found.id, data: found.data() as Record<string, unknown> };
+        break;
+      }
+    }
+
+    if (!matchedReferrer) {
+      return false;
+    }
+
+    const refData = matchedReferrer.data;
+    const prevBalance = typeof refData.balance === 'number' ? refData.balance : 0;
+    const prevEarned = typeof refData.earnedTotal === 'number' ? refData.earnedTotal : 0;
+    const prevInvites = typeof refData.invitesCount === 'number' ? refData.invitesCount : 0;
+    const prevTransactions = Array.isArray(refData.transactions)
+      ? (refData.transactions as TransactionEntry[])
+      : [];
+
+    const referralTx: TransactionEntry = {
+      id: `tx-ref-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      title: `Referral Bonus (${newUserName.trim() || 'New Member'})`,
+      amount: REFERRAL_REWARD_AMOUNT,
+      type: 'credit',
+      date: new Date().toLocaleString('en-NG', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+
+    const referrerCode =
+      typeof refData.referralCode === 'string' ? refData.referralCode : candidateCodes[0];
+
+    await Promise.all([
+      updateDoc(doc(db, 'users', matchedReferrer.id), {
+        balance: prevBalance + REFERRAL_REWARD_AMOUNT,
+        earnedTotal: prevEarned + REFERRAL_REWARD_AMOUNT,
+        invitesCount: prevInvites + 1,
+        transactions: [referralTx, ...prevTransactions].slice(0, 50),
+      }),
+      updateDoc(newUserRef, {
+        referredBy: referrerCode,
+      }),
+    ]);
+
+    return true;
+  } catch (error) {
+    console.warn('Could not apply referral reward:', error);
+    return false;
+  }
 }
 
 export async function updateUserWallet(

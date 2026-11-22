@@ -35,6 +35,8 @@ service cloud.firestore {
           'transactions',
           'watchedVideoIds',
           'accountTier',
+          'referralCode',
+          'referredBy',
           'createdAt'
         ])
         && data.uid is string && data.uid == userId

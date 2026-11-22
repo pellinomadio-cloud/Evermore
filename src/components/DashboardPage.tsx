@@ -48,10 +48,13 @@ import {
   DEFAULT_COMPANY_BANK,
   DEFAULT_ECOIN_PRICES,
   EcoinPrices,
+  generateReferralCode,
   getCompanyBankDetails,
   getEcoinPrices,
   getEcoinSubmissionById,
   getUpgradeSubmissionById,
+  REFERRAL_REWARD_AMOUNT,
+  saveCachedSession,
   sendUserSupportMessage,
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
@@ -162,6 +165,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [currencyView, setCurrencyView] = useState<'NGN' | 'ECOIN'>('NGN');
   const [hideBalance, setHideBalance] = useState(false);
   const [invitesCount, setInvitesCount] = useState(0);
+  const [referralCode, setReferralCode] = useState<string>(() =>
+    generateReferralCode(user.uid)
+  );
   const [checkInCount, setCheckInCount] = useState(0);
   const [earnedTotal, setEarnedTotal] = useState(0);
 
@@ -231,6 +237,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     const unsubWallet = subscribeUserWallet(user.uid, (wallet) => {
       setBalance(wallet.balance);
       setInvitesCount(wallet.invitesCount);
+      setReferralCode(wallet.referralCode || generateReferralCode(user.uid));
       setCheckInCount(wallet.checkInCount);
       setEarnedTotal(wallet.earnedTotal);
       setPurchasedCodes(wallet.purchasedCodes);
@@ -239,6 +246,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setTransactions(wallet.transactions);
       setWatchedVideoIds(wallet.watchedVideoIds);
       setAccountTier(wallet.accountTier);
+      saveCachedSession({
+        uid: wallet.uid,
+        name: wallet.name,
+        email: wallet.email,
+        balance: wallet.balance,
+        createdAt: wallet.createdAt,
+      });
     });
 
     const unsubBank = subscribeCompanyBankDetails((details) => {
@@ -658,13 +672,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const referralLink = `${window.location.origin}/?ref=${encodeURIComponent(referralCode)}`;
+
   const handleCopyInviteLink = () => {
-    const inviteUrl = `${window.location.origin}/?ref=${firstName.toLowerCase()}2026`;
-    navigator.clipboard?.writeText(inviteUrl).catch(() => {});
-    const nextInvites = invitesCount + 1;
-    setInvitesCount(nextInvites);
-    void updateUserWallet(user.uid, { invitesCount: nextInvites });
-    showToast('Referral link copied! Share with friends to earn bonuses.');
+    navigator.clipboard?.writeText(referralLink).catch(() => {});
+    showToast(
+      `Referral link copied! Earn ₦${REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} for every friend who signs up.`
+    );
+  };
+
+  const handleCopyReferralCode = () => {
+    navigator.clipboard?.writeText(referralCode).catch(() => {});
+    showToast(`Referral code copied: ${referralCode}`);
   };
 
   const handleCopyCode = (code: string) => {
@@ -698,7 +717,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     const trimmed = supportMessage.trim();
     if (!trimmed || isSendingSupport) return;
     if (isAwaitingSupportReply) {
-      showToast('Please wait for EverMore Support to reply before sending another message.');
+      showToast('Please wait for INCOME-PRO Support to reply before sending another message.');
       return;
     }
 
@@ -708,7 +727,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setSupportMessage('');
     } catch (err) {
       if (err instanceof Error && err.message === 'AWAITING_SUPPORT_REPLY') {
-        showToast('Please wait for EverMore Support to reply first.');
+        showToast('Please wait for INCOME-PRO Support to reply first.');
       } else {
         showToast('Could not send message. Check your connection.');
       }
@@ -722,7 +741,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     withdraw: 'Withdraw Funds',
     ecoin: 'Buy Ecoin Code',
     ecoin_payment: 'Complete Ecoin Payment',
-    groups: 'EverMore Earner Groups',
+    groups: 'INCOME-PRO Earner Groups',
     top_earners: 'Top Earners Leaderboard',
     airtime: 'Buy Airtime',
     data: 'Buy Data Bundle',
@@ -765,7 +784,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   Hi, {firstName}
                 </p>
                 <p className="text-[15px] font-extrabold tracking-tight text-[#1e1b4b] dark:text-white">
-                  Ever<span className="text-[#7c3aed] dark:text-[#a855f7]">More</span>
+                  INCOME-<span className="text-[#7c3aed] dark:text-[#a855f7]">PRO</span>
                 </p>
               </div>
             </div>
@@ -2081,7 +2100,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 <div className="space-y-2.5">
                   {[
-                    { id: 'vid-1', title: 'EverMore Wallet Intro', duration: '5s', reward: 1500 },
+                    { id: 'vid-1', title: 'INCOME-PRO Wallet Intro', duration: '5s', reward: 1500 },
                     { id: 'vid-2', title: 'Partner Brand Spotlight', duration: '5s', reward: 2000 },
                     { id: 'vid-3', title: 'Daily Cashback Promo Clip', duration: '5s', reward: 2500 },
                   ].map((video) => {
@@ -2223,20 +2242,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {subPage === 'groups' && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-3.5">
             <p className="text-xs text-slate-600 dark:text-[#c4b5fd]">
-              Join official EverMore channels on Telegram and WhatsApp to get daily
+              Join official INCOME-PRO channels on Telegram and WhatsApp to get daily
               Ecoin updates, announcements, and community support:
             </p>
             {[
               {
                 key: 'telegram',
-                title: 'EverMore Official Telegram Channel',
+                title: 'INCOME-PRO Official Telegram Channel',
                 subtitle: 'Official announcements & daily updates',
                 url: normalizeChannelUrl(communityLinks.telegramUrl),
                 icon: Send,
               },
               {
                 key: 'whatsapp',
-                title: 'EverMore Official WhatsApp Channel',
+                title: 'INCOME-PRO Official WhatsApp Channel',
                 subtitle: 'Verified community alerts & payouts',
                 url: normalizeChannelUrl(communityLinks.whatsappUrl),
                 icon: MessageCircle,
@@ -2288,32 +2307,124 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </section>
         )}
 
-        {/* ==================== INVITE FRIENDS PAGE ==================== */}
+        {/* ==================== INVITE FRIENDS / REFERRAL PAGE ==================== */}
         {subPage === 'invite' && (
-          <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
-            <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
-              <UserPlus className="w-5 h-5" />
+          <section className="space-y-4">
+            <div className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mx-auto">
+                <UserPlus className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-[#1e1b4b] dark:text-white">
+                  Refer Friends &amp; Earn ₦
+                  {REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} Per Referral
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1 leading-relaxed">
+                  Share your unique referral code or link. Whenever a friend
+                  creates an INCOME-PRO account using your code, ₦
+                  {REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} is credited
+                  instantly to your wallet balance.
+                </p>
+              </div>
+
+              {/* Live Referral Stats */}
+              <div className="grid grid-cols-2 gap-3 text-left">
+                <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-[#b794f4]">
+                    Total Referrals
+                  </p>
+                  <p className="text-lg font-extrabold text-[#1e1b4b] dark:text-white font-mono-num mt-0.5">
+                    {invitesCount}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-[#b794f4]">
+                    Referral Earnings
+                  </p>
+                  <p className="text-lg font-extrabold text-[#7c3aed] dark:text-[#c084fc] font-mono-num mt-0.5">
+                    ₦
+                    {(invitesCount * REFERRAL_REWARD_AMOUNT).toLocaleString(
+                      'en-NG'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Unique Referral Code */}
+              <div className="text-left space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#b794f4]">
+                  Your Referral Code
+                </p>
+                <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860]">
+                  <span className="text-sm font-extrabold tracking-widest font-mono-num text-[#1e1b4b] dark:text-white">
+                    {referralCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyReferralCode}
+                    className="px-3 py-1.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy Code</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Direct Referral Link */}
+              <div className="text-left space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#b794f4]">
+                  Your Referral Link
+                </p>
+                <div className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs font-mono-num text-[#7c3aed] dark:text-[#c084fc] truncate">
+                  {referralLink}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyInviteLink}
+                className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <Copy className="w-4 h-4" />
+                <span>Copy Referral Link</span>
+              </button>
             </div>
-            <div>
-              <h2 className="text-base font-extrabold text-[#1e1b4b] dark:text-white">
-                Invite Friends &amp; Earn ₦2,500 Per Invite
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                Share your referral link below. Every friend who registers gives
-                you instant referral rewards.
-              </p>
+
+            {/* How It Works */}
+            <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-2.5">
+              <h3 className="text-xs font-extrabold text-[#1e1b4b] dark:text-white uppercase tracking-wider">
+                How Referral Rewards Work
+              </h3>
+              <ol className="space-y-2 text-xs text-slate-600 dark:text-[#c4b5fd]">
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] font-bold text-[11px] flex items-center justify-center shrink-0">
+                    1
+                  </span>
+                  <span>
+                    Copy and share your referral code or link with friends.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] font-bold text-[11px] flex items-center justify-center shrink-0">
+                    2
+                  </span>
+                  <span>
+                    Your friend registers on INCOME-PRO using your link or enters
+                    your code on the registration page.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] font-bold text-[11px] flex items-center justify-center shrink-0">
+                    3
+                  </span>
+                  <span>
+                    You automatically receive ₦
+                    {REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} in your
+                    wallet balance and transaction history.
+                  </span>
+                </li>
+              </ol>
             </div>
-            <div className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs font-mono-num text-[#7c3aed] dark:text-[#c084fc] truncate">
-              {window.location.origin}/?ref={firstName.toLowerCase()}2026
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyInviteLink}
-              className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Copy className="w-4 h-4" />
-              <span>Copy Referral Link</span>
-            </button>
           </section>
         )}
 
@@ -2328,7 +2439,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
                 <div>
                   <h2 className="text-xs font-extrabold text-[#1e1b4b] dark:text-white">
-                    EverMore Support
+                    INCOME-PRO Support
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
                     24/7 Customer Care Chat
@@ -2351,11 +2462,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               {/* Welcome Message */}
               <div className="flex flex-col items-start">
                 <div className="max-w-[82%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-[#f3e8ff] dark:bg-[#220e42] text-[#1e1b4b] dark:text-white text-xs leading-relaxed">
-                  Hi {firstName}! Welcome to EverMore Support. Send us a message
+                  Hi {firstName}! Welcome to INCOME-PRO Support. Send us a message
                   below and our team will reply to you directly in this chat.
                 </div>
                 <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                  EverMore Support
+                  INCOME-PRO Support
                 </span>
               </div>
 
@@ -2382,7 +2493,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                     </div>
                     <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                      {isUser ? 'You' : 'EverMore Support'} · {timeLabel}
+                      {isUser ? 'You' : 'INCOME-PRO Support'} · {timeLabel}
                     </span>
                   </div>
                 );
@@ -2396,7 +2507,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Waiting for a response from EverMore Support before you can send another message.
+                    Waiting for a response from INCOME-PRO Support before you can send another message.
                   </span>
                 </div>
               )}
@@ -2410,7 +2521,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   placeholder={
                     isAwaitingSupportReply
                       ? 'Waiting for support reply...'
-                      : 'Type your message to EverMore Support...'
+                      : 'Type your message to INCOME-PRO Support...'
                   }
                   className="flex-1 px-3.5 py-2.5 rounded-full bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed] disabled:opacity-60 disabled:cursor-not-allowed"
                 />
@@ -2443,7 +2554,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Account Secured &amp; Active
               </p>
               <p className="text-xs text-slate-600 dark:text-purple-100/80 mt-1">
-                Welcome to EverMore, {user.name}! Claim your daily +₦67,000
+                Welcome to INCOME-PRO, {user.name}! Claim your daily +₦67,000
                 check-in bonus and purchase your Ecoin code whenever you are
                 ready to withdraw.
               </p>
@@ -2482,7 +2593,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 className="w-full py-2.5 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Log Out of EverMore</span>
+                <span>Log Out of INCOME-PRO</span>
               </button>
             </div>
           </section>

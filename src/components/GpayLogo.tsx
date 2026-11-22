@@ -37,7 +37,7 @@ export const GpayLogo: React.FC<GpayLogoProps> = ({
 
   return (
     <div className="inline-flex items-center gap-2 select-none shrink-0">
-      {/* Glossy Purple & White Emblem for EverMore */}
+      {/* Glossy Purple & White Emblem for INCOME-PRO */}
       <div
         className={`${dimensions} relative flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-[#a855f7] via-[#7c3aed] to-[#4c1d95] shadow-[0_3px_10px_rgba(124,58,237,0.3)] border border-[#c084fc]/50 shrink-0`}
       >
@@ -48,20 +48,20 @@ export const GpayLogo: React.FC<GpayLogoProps> = ({
             <span
               className={`${letterSize} font-black tracking-tighter text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] italic`}
             >
-              E
+              I
             </span>
             <span
               className={`font-extrabold text-[#e9d5ff] -ml-0.5 ${
                 size === 'lg' ? 'text-xs' : 'text-[9px]'
               } drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
             >
-              M
+              P
             </span>
           </div>
           <span
             className={`${microLabelSize} font-bold tracking-tight text-white/95 mt-0.5`}
           >
-            EverMore
+            INCOME-PRO
           </span>
         </div>
       </div>
@@ -72,7 +72,7 @@ export const GpayLogo: React.FC<GpayLogoProps> = ({
             lightText ? 'text-white' : 'text-[#1e1b4b] dark:text-white'
           }`}
         >
-          Ever<span className="text-[#7c3aed] dark:text-[#a855f7]">More</span>
+          INCOME-<span className="text-[#7c3aed] dark:text-[#a855f7]">PRO</span>
         </span>
       )}
     </div>

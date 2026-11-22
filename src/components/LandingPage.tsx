@@ -183,171 +183,79 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="absolute top-1/3 -left-24 w-[320px] h-[320px] rounded-full bg-[#a855f7]/10 dark:bg-[#9333ea]/20 blur-[100px]" />
         </div>
 
-        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-12">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            {/* Left / Primary Column */}
-            <div className="lg:col-span-7 relative z-10">
-              {/* Hero Display Typography (Reduced Size) */}
-              <div className="relative z-10">
-                <p className="text-lg sm:text-xl font-medium text-[#312e81] dark:text-white leading-snug tracking-tight mb-0.5">
-                  Your Trusted
-                </p>
-                <h1 className="text-3xl sm:text-4xl font-extrabold leading-[1.08] tracking-tight text-[#1e1b4b] dark:text-white">
-                  Financial
-                  <span className="block text-[#7c3aed] dark:text-[#a855f7]">
-                    Partner
+        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 pb-12">
+          <div className="max-w-2xl mx-auto text-center relative z-10">
+            {/* Hero Display Typography */}
+            <div className="relative z-10">
+              <p className="text-lg sm:text-xl font-medium text-[#312e81] dark:text-white leading-snug tracking-tight mb-0.5">
+                Your Trusted
+              </p>
+              <h1 className="text-3xl sm:text-5xl font-extrabold leading-[1.08] tracking-tight text-[#1e1b4b] dark:text-white">
+                Financial{' '}
+                <span className="text-[#7c3aed] dark:text-[#a855f7]">
+                  Partner
+                </span>
+              </h1>
+
+              <p className="mt-3.5 mx-auto text-sm sm:text-base leading-relaxed text-slate-600 dark:text-[#c4b5fd] max-w-md font-normal">
+                Earn daily, manage payments, and grow your money securely with
+                Nigeria&apos;s most trusted fintech platform.
+              </p>
+
+              {/* Compact Get Started Button */}
+              <div className="relative mt-6 mb-8 inline-block">
+                <div
+                  aria-hidden="true"
+                  className="cta-glow pointer-events-none absolute -inset-2.5 rounded-full bg-[#7c3aed]/25 blur-lg"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-1.5 rounded-full border border-[#7c3aed]/20"
+                />
+
+                <button
+                  type="button"
+                  onClick={onGetStarted}
+                  className="relative z-10 bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.98] text-white font-bold text-sm pl-5 pr-1.5 py-1.5 rounded-full inline-flex items-center gap-3 shadow-[0_6px_22px_rgba(124,58,237,0.4)] transition-all cursor-pointer"
+                >
+                  <span className="whitespace-nowrap">Get Started</span>
+                  <span className="w-8 h-8 rounded-full bg-[#a78bfa]/40 flex items-center justify-center shrink-0">
+                    <ArrowRight className="w-4 h-4 text-white stroke-[2.5]" />
                   </span>
-                </h1>
-
-                <p className="mt-3.5 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-[#c4b5fd] max-w-[380px] font-normal">
-                  Earn daily, manage payments, and grow your money securely with
-                  Nigeria&apos;s most trusted fintech platform.
-                </p>
-
-                {/* Compact Get Started Button */}
-                <div className="relative mt-6 mb-8 inline-block">
-                  <div
-                    aria-hidden="true"
-                    className="cta-glow pointer-events-none absolute -inset-2.5 rounded-full bg-[#7c3aed]/25 blur-lg"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -inset-1.5 rounded-full border border-[#7c3aed]/20"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={onGetStarted}
-                    className="relative z-10 bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.98] text-white font-bold text-sm pl-5 pr-1.5 py-1.5 rounded-full inline-flex items-center gap-3 shadow-[0_6px_22px_rgba(124,58,237,0.4)] transition-all cursor-pointer"
-                  >
-                    <span className="whitespace-nowrap">Get Started</span>
-                    <span className="w-8 h-8 rounded-full bg-[#a78bfa]/40 flex items-center justify-center shrink-0">
-                      <ArrowRight className="w-4 h-4 text-white stroke-[2.5]" />
-                    </span>
-                  </button>
-                </div>
+                </button>
               </div>
-
-              {/* Compact Install EverMore Card */}
-              {showInstallCard && (
-                <div className="relative z-10 max-w-[380px] rounded-2xl bg-gradient-to-b from-[#8b5cf6] to-[#6d28d9] p-4 sm:p-5 text-white shadow-[0_14px_35px_rgba(109,40,217,0.3)] border border-[#c084fc]/35">
-                  <div className="flex items-center gap-3 mb-4">
-                    <img
-                      src="/pwa-192x192.png"
-                      alt="EverMore App Icon"
-                      className="w-11 h-11 rounded-xl shadow-md border border-white/30 shrink-0"
-                    />
-                    <div>
-                      <h2 className="text-base font-bold leading-snug text-white">
-                        Install EverMore
-                      </h2>
-                      <p className="text-xs text-purple-100/95 leading-snug mt-0.5">
-                        Get faster access &amp; offline support
-                      </p>
-                    </div>
-                  </div>
-
-                  <PWAInstallButton variant="card" />
-
-                  <button
-                    type="button"
-                    onClick={() => setShowInstallCard(false)}
-                    className="w-full mt-2.5 pt-0.5 text-center text-xs font-semibold text-white/95 hover:text-white transition-colors cursor-pointer"
-                  >
-                    Got It
-                  </button>
-                </div>
-              )}
             </div>
 
-            {/* Right Column: Compact Preview Showcase */}
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-5 shadow-lg">
-                <div className="flex items-center justify-between pb-4 mb-4 border-b border-purple-100/80 dark:border-[#2a134f]">
+            {/* Compact Install INCOME-PRO Card */}
+            {showInstallCard && (
+              <div className="relative z-10 max-w-[380px] mx-auto text-left rounded-2xl bg-gradient-to-b from-[#8b5cf6] to-[#6d28d9] p-4 sm:p-5 text-white shadow-[0_14px_35px_rgba(109,40,217,0.3)] border border-[#c084fc]/35">
+                <div className="flex items-center gap-3 mb-4">
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="INCOME-PRO App Icon"
+                    className="w-11 h-11 rounded-xl shadow-md border border-white/30 shrink-0"
+                  />
                   <div>
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-[#b794f4]">
-                      Live EverMore Vault Balance
+                    <h2 className="text-base font-bold leading-snug text-white">
+                      Install INCOME-PRO
+                    </h2>
+                    <p className="text-xs text-purple-100/95 leading-snug mt-0.5">
+                      Get faster access &amp; offline support
                     </p>
-                    <p className="font-mono-num text-xl font-extrabold text-[#1e1b4b] dark:text-white mt-0.5">
-                      ₦250,000.00
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-semibold text-[#7c3aed] dark:text-[#c084fc]">
-                    +18% p.a. Daily
-                  </span>
-                </div>
-
-                <div className="space-y-2.5">
-                  <div className="p-3 rounded-xl bg-purple-50/80 dark:bg-[#210d42] border border-purple-200/60 dark:border-[#391b69] flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                        <TrendingUp className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-[#1e1b4b] dark:text-white">
-                          Daily Interest Credited
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
-                          Automated daily payout at 06:00 AM
-                        </p>
-                      </div>
-                    </div>
-                    <span className="font-mono-num text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                      +₦1,250
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#1b0b36] border border-purple-100 dark:border-[#2d1554] flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                        <Zap className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-[#1e1b4b] dark:text-white">
-                          Instant Bank Transfer
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
-                          Settled in 2.4 seconds · Zero fee
-                        </p>
-                      </div>
-                    </div>
-                    <span className="font-mono-num text-xs font-bold text-[#1e1b4b] dark:text-purple-100">
-                      ₦45,000
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#1b0b36] border border-purple-100 dark:border-[#2d1554] flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                        <ShieldCheck className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-[#1e1b4b] dark:text-white">
-                          4-Digit PIN Protection
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
-                          Encrypted account access
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-semibold text-[#7c3aed] dark:text-[#c084fc]">
-                      Verified
-                    </span>
                   </div>
                 </div>
 
-                <div className="mt-4 pt-3.5 border-t border-purple-100/80 dark:border-[#2a134f] flex items-center justify-between text-[11px] text-slate-500 dark:text-[#b794f4]">
-                  <span>Takes less than 30 seconds to join</span>
-                  <button
-                    type="button"
-                    onClick={onGetStarted}
-                    className="font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
-                  >
-                    Open Account →
-                  </button>
-                </div>
+                <PWAInstallButton variant="card" />
+
+                <button
+                  type="button"
+                  onClick={() => setShowInstallCard(false)}
+                  className="w-full mt-2.5 pt-0.5 text-center text-xs font-semibold text-white/95 hover:text-white transition-colors cursor-pointer"
+                >
+                  Got It
+                </button>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Compact Feature Grid Below the Fold */}
@@ -406,7 +314,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="border-t border-purple-100 dark:border-[#241042] bg-white dark:bg-[#0f051d] py-5 px-6 text-center text-[11px] text-slate-500 dark:text-[#a78bfa]">
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
           <GpayLogo size="sm" lightText={darkMode} />
-          <p>© {new Date().getFullYear()} EverMore Financial Technologies. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} INCOME-PRO Financial Technologies. All rights reserved.</p>
         </div>
       </footer>
     </div>

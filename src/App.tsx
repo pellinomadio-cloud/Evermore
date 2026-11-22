@@ -6,7 +6,14 @@
 import { useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth, analyticsPromise } from './firebase';
-import { ensureUserWallet } from './utils/evermoreStore';
+import {
+  clearCachedSession,
+  ensureUserWallet,
+  getPendingRegistrationName,
+  isRegistrationInProgress,
+  loadCachedSession,
+  saveCachedSession,
+} from './utils/evermoreStore';
 import { LandingPage } from './components/LandingPage';
 import { AuthPage, UserAccount } from './components/AuthPage';
 import { DashboardPage } from './components/DashboardPage';
@@ -17,9 +24,22 @@ type ViewState = 'landing' | 'register' | 'login' | 'dashboard' | 'admin';
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
-  const [view, setView] = useState<ViewState>('landing');
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [initialReferralCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('ref') || '').trim().toUpperCase();
+  });
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
+    loadCachedSession()
+  );
+  const [view, setView] = useState<ViewState>(() => {
+    const cached = loadCachedSession();
+    if (cached) return 'dashboard';
+    if (typeof window === 'undefined') return 'landing';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('ref')?.trim() ? 'register' : 'landing';
+  });
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(loadCachedSession()));
 
   useEffect(() => {
     void analyticsPromise;
@@ -37,36 +57,76 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser && firebaseUser.email) {
+        // Wait for AuthPage's registration handler to finish applying displayName and referral bonus
+        if (isRegistrationInProgress()) {
+          setAuthReady(true);
+          return;
+        }
+
+        const cached = loadCachedSession();
+        const fallbackName =
+          getPendingRegistrationName() ||
+          firebaseUser.displayName ||
+          (cached && cached.uid === firebaseUser.uid ? cached.name : '') ||
+          firebaseUser.email.split('@')[0];
+
+        const fallbackAccount: UserAccount = {
+          uid: firebaseUser.uid,
+          name: fallbackName,
+          email: firebaseUser.email,
+          balance: cached && cached.uid === firebaseUser.uid ? cached.balance : 0,
+          createdAt:
+            cached && cached.uid === firebaseUser.uid
+              ? cached.createdAt
+              : firebaseUser.metadata.creationTime || new Date().toISOString(),
+        };
+
+        // Immediately route any signed-in user to their dashboard (never landing page)
+        setCurrentUser((prev) =>
+          prev && prev.uid === firebaseUser.uid ? prev : fallbackAccount
+        );
+        setView((prev) => (prev === 'admin' ? 'admin' : 'dashboard'));
+        setAuthReady(true);
+
         try {
           const wallet = await ensureUserWallet(
             firebaseUser.uid,
-            firebaseUser.displayName || firebaseUser.email.split('@')[0],
+            fallbackName,
             firebaseUser.email
           );
-          setCurrentUser({
+          const syncedAccount: UserAccount = {
             uid: wallet.uid,
             name: wallet.name,
             email: wallet.email,
             balance: wallet.balance,
             createdAt: wallet.createdAt,
-          });
+          };
+          saveCachedSession(syncedAccount);
+          setCurrentUser(syncedAccount);
           setView((prev) => (prev === 'admin' ? 'admin' : 'dashboard'));
         } catch (err) {
           console.error('Failed to sync user wallet:', err);
+          // Keep user signed into their dashboard using cached/fallback profile
+          saveCachedSession(fallbackAccount);
         }
       } else {
+        clearCachedSession();
         setCurrentUser(null);
-        setView((prev) =>
-          prev === 'dashboard' || prev === 'admin' ? 'landing' : prev
-        );
+        setView((prev) => {
+          if (prev === 'dashboard' || prev === 'admin') {
+            return initialReferralCode ? 'register' : 'landing';
+          }
+          return prev;
+        });
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [initialReferralCode]);
 
   const handleAuthSuccess = (user: UserAccount) => {
+    saveCachedSession(user);
     setCurrentUser(user);
     setDarkMode(false);
     setView('dashboard');
@@ -74,6 +134,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    clearCachedSession();
     try {
       await signOut(auth);
     } catch {
@@ -113,6 +174,7 @@ export default function App() {
       <>
         <AuthPage
           initialMode={view}
+          initialReferralCode={initialReferralCode}
           darkMode={darkMode}
           onBack={() => setView('landing')}
           onSuccess={handleAuthSuccess}

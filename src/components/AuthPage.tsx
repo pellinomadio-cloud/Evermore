@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Loader2, Lock, Mail, User } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Gift, Loader2, Lock, Mail, User } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   updateProfile,
 } from 'firebase/auth';
 import { auth } from '../firebase';
-import { deriveFirebaseAuthPassword, ensureUserWallet } from '../utils/evermoreStore';
+import {
+  applyReferralReward,
+  deriveFirebaseAuthPassword,
+  ensureUserWallet,
+  setRegistrationState,
+} from '../utils/evermoreStore';
 import { GpayLogo } from './GpayLogo';
 
 export interface UserAccount {
@@ -19,6 +24,7 @@ export interface UserAccount {
 
 interface AuthPageProps {
   initialMode: 'register' | 'login';
+  initialReferralCode?: string;
   darkMode: boolean;
   onBack: () => void;
   onSuccess: (user: UserAccount) => void;
@@ -50,6 +56,7 @@ function mapFirebaseAuthError(err: unknown): string {
 
 export const AuthPage: React.FC<AuthPageProps> = ({
   initialMode,
+  initialReferralCode = '',
   darkMode,
   onBack,
   onSuccess,
@@ -58,6 +65,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [pin, setPin] = useState('');
+  const [referralCode, setReferralCode] = useState(initialReferralCode);
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -91,6 +99,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
 
       setIsSubmitting(true);
+      setRegistrationState(true, trimmedName);
       try {
         const cred = await createUserWithEmailAndPassword(
           auth,
@@ -99,6 +108,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         );
         await updateProfile(cred.user, { displayName: trimmedName });
         const wallet = await ensureUserWallet(cred.user.uid, trimmedName, trimmedEmail);
+        if (referralCode.trim()) {
+          await applyReferralReward(cred.user.uid, trimmedName, referralCode);
+        }
+        setRegistrationState(false);
         onSuccess({
           uid: wallet.uid,
           name: wallet.name,
@@ -107,8 +120,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           createdAt: wallet.createdAt,
         });
       } catch (err) {
+        setRegistrationState(false);
         setError(mapFirebaseAuthError(err));
       } finally {
+        setRegistrationState(false);
         setIsSubmitting(false);
       }
     } else {
@@ -279,6 +294,37 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </button>
               </div>
             </div>
+
+            {mode === 'register' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="incomepro-referral"
+                    className="block text-xs font-semibold text-slate-700 dark:text-purple-100/90"
+                  >
+                    Referral Code
+                  </label>
+                  <span className="text-[11px] text-slate-400 dark:text-[#b794f4]">
+                    Optional
+                  </span>
+                </div>
+                <div className="relative">
+                  <Gift className="w-3.5 h-3.5 text-[#7c3aed] dark:text-[#a855f7] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="incomepro-referral"
+                    type="text"
+                    value={referralCode}
+                    onChange={(e) => {
+                      setReferralCode(e.target.value.toUpperCase());
+                      if (error) setError('');
+                    }}
+                    placeholder="Enter referral code (optional)"
+                    maxLength={24}
+                    className="font-mono-num w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-[#1e1b4b] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#7e64a3] text-xs sm:text-sm uppercase tracking-wider focus:outline-none focus:border-[#7c3aed] focus:ring-2 focus:ring-[#7c3aed]/20 transition-all"
+                  />
+                </div>
+              </div>
+            )}
 
             <button
               type="submit"

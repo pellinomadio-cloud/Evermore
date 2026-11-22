@@ -18,6 +18,8 @@
         "transactions": { "type": "array" },
         "watchedVideoIds": { "type": "array" },
         "accountTier": { "type": "string", "enum": ["Starter", "Silver", "Gold VIP"] },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "referredBy": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["uid", "name", "email", "balance", "accountTier", "createdAt"]
