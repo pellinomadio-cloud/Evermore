@@ -55,6 +55,7 @@ import {
   DEFAULT_COMMUNITY_LINKS,
   DEFAULT_COMPANY_BANK,
   DEFAULT_ECOIN_PRICES,
+  EARNING_UPGRADE_CAP,
   EcoinPrices,
   generateReferralCode,
   getCompanyBankDetails,
@@ -528,9 +529,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const todayKey = getLocalDateKey();
   const alreadyClaimedToday = lastClaimDate === todayKey;
+  const requiresUpgradeToEarn =
+    accountTier === 'Starter' && balance >= EARNING_UPGRADE_CAP;
+
+  const promptUpgradeForEarning = () => {
+    showToast(
+      `Your balance has reached ₦${EARNING_UPGRADE_CAP.toLocaleString('en-NG')}. Upgrade your account to continue earning.`
+    );
+    navigateTo('upgrade');
+  };
 
   const handleDailyClaim = async () => {
     if (isClaiming) return;
+    if (requiresUpgradeToEarn) {
+      promptUpgradeForEarning();
+      return;
+    }
     if (alreadyClaimedToday) {
       showToast("You've already claimed today's ₦67,000 bonus. Come back tomorrow!");
       return;
@@ -629,6 +643,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleJoinEverEarnPool = (pool: EverEarnPool) => {
+    if (requiresUpgradeToEarn) {
+      promptUpgradeForEarning();
+      return;
+    }
     if (activeMining) {
       showToast('A mining session is already running. Complete and claim it first.');
       return;
@@ -657,6 +675,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleClaimEverEarnReward = async () => {
+    if (requiresUpgradeToEarn) {
+      promptUpgradeForEarning();
+      return;
+    }
     if (!activeMining || !isMiningComplete || isClaimingMining) return;
     const completed = activeMining;
     const nextBalance = balance + completed.reward;
@@ -721,6 +743,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   // Watch to Earn countdown timer
   useEffect(() => {
     if (!activeWatchVideo) return;
+    if (requiresUpgradeToEarn) {
+      setActiveWatchVideo(null);
+      return;
+    }
     if (watchSecondsLeft <= 0) {
       const completed = activeWatchVideo;
       setActiveWatchVideo(null);
@@ -1401,47 +1427,84 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           </AnimatePresence>
                         </div>
 
-                        {alreadyClaimedToday && (
-                          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-purple-100/85 font-medium">
-                            <Clock className="w-3.5 h-3.5 text-purple-200 shrink-0" />
+                        {requiresUpgradeToEarn ? (
+                          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-200 font-semibold">
+                            <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                             <span>
-                              Next ₦67,000 bonus in{' '}
-                              <span className="font-mono-num font-bold text-white">
-                                {nextClaimCountdown}
-                              </span>
+                              ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} Starter limit reached — upgrade to keep earning
                             </span>
                           </div>
+                        ) : (
+                          alreadyClaimedToday && (
+                            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-purple-100/85 font-medium">
+                              <Clock className="w-3.5 h-3.5 text-purple-200 shrink-0" />
+                              <span>
+                                Next ₦67,000 bonus in{' '}
+                                <span className="font-mono-num font-bold text-white">
+                                  {nextClaimCountdown}
+                                </span>
+                              </span>
+                            </div>
+                          )
                         )}
                       </div>
 
-                      <motion.button
-                        type="button"
-                        whileHover={{ scale: alreadyClaimedToday ? 1 : 1.03 }}
-                        whileTap={{ scale: 0.96 }}
-                        disabled={isClaiming}
-                        onClick={handleDailyClaim}
-                        className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-75 ${
-                          alreadyClaimedToday
-                            ? 'bg-white/15 text-purple-100 border border-white/20'
-                            : 'bg-white text-[#6d28d9] hover:bg-purple-50 shadow-[0_8px_20px_rgba(15,5,29,0.22)]'
-                        }`}
-                      >
-                        {isClaiming ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : alreadyClaimedToday ? (
-                          <CheckCircle2 className="w-4 h-4" />
-                        ) : (
-                          <Gift className="w-4 h-4 stroke-[2.2]" />
-                        )}
-                        <span className="whitespace-nowrap">
-                          {isClaiming
-                            ? 'Saving...'
-                            : alreadyClaimedToday
-                            ? 'Claimed Today'
-                            : 'Claim +₦67,000'}
-                        </span>
-                      </motion.button>
+                      {requiresUpgradeToEarn ? (
+                        <motion.button
+                          type="button"
+                          whileHover={{ scale: 1.03 }}
+                          whileTap={{ scale: 0.96 }}
+                          onClick={() => navigateTo('upgrade')}
+                          className="min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer bg-amber-300 hover:bg-amber-200 text-[#2e1065] shadow-[0_8px_20px_rgba(15,5,29,0.26)]"
+                        >
+                          <Crown className="w-4 h-4 stroke-[2.2]" />
+                          <span className="whitespace-nowrap">Upgrade to Earn</span>
+                        </motion.button>
+                      ) : (
+                        <motion.button
+                          type="button"
+                          whileHover={{ scale: alreadyClaimedToday ? 1 : 1.03 }}
+                          whileTap={{ scale: 0.96 }}
+                          disabled={isClaiming}
+                          onClick={handleDailyClaim}
+                          className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-75 ${
+                            alreadyClaimedToday
+                              ? 'bg-white/15 text-purple-100 border border-white/20'
+                              : 'bg-white text-[#6d28d9] hover:bg-purple-50 shadow-[0_8px_20px_rgba(15,5,29,0.22)]'
+                          }`}
+                        >
+                          {isClaiming ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : alreadyClaimedToday ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : (
+                            <Gift className="w-4 h-4 stroke-[2.2]" />
+                          )}
+                          <span className="whitespace-nowrap">
+                            {isClaiming
+                              ? 'Saving...'
+                              : alreadyClaimedToday
+                              ? 'Claimed Today'
+                              : 'Claim +₦67,000'}
+                          </span>
+                        </motion.button>
+                      )}
                     </div>
+
+                    {requiresUpgradeToEarn && (
+                      <div className="relative z-10 mt-4 rounded-2xl bg-amber-400/15 border border-amber-300/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <p className="text-[11px] sm:text-xs text-amber-100 leading-snug">
+                          You have hit <strong className="text-white">₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}</strong>. Upgrade your Starter account to unlock Daily Claim, EverEarn Mining, Watch to Earn, and Referral rewards again.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('upgrade')}
+                          className="shrink-0 text-[11px] font-extrabold text-amber-200 underline underline-offset-2 hover:text-white cursor-pointer"
+                        >
+                          Upgrade
+                        </button>
+                      </div>
+                    )}
 
                     {/* Clean Unboxed 3-Metric Hairline Strip */}
                     <div className="relative z-10 mt-5 pt-4 border-t border-white/15 grid grid-cols-3 divide-x divide-white/15">
@@ -1558,7 +1621,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
                           No transactions yet. Claim your daily ₦67,000 bonus or refer a friend to get started.
                         </p>
-                        {!alreadyClaimedToday && (
+                        {!alreadyClaimedToday && !requiresUpgradeToEarn && (
                           <button
                             type="button"
                             onClick={handleDailyClaim}
@@ -2427,18 +2490,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <Crown className="w-6 h-6 text-[#7c3aed] dark:text-[#c084fc]" />
             </div>
 
+            {requiresUpgradeToEarn && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-100 leading-relaxed">
+                  <p className="font-extrabold">
+                    Earning Paused at ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
+                    Your Starter balance has hit the ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} limit. Upgrade to Silver or Gold VIP below to resume Daily Claim, EverEarn Mining, Watch to Earn, and Referral earnings without limits.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-3">
               {[
                 {
                   tier: 'Silver' as const,
                   title: 'Silver Tier',
-                  perk: 'Unlocks Watch to Earn & higher daily limits',
+                  perk: 'Removes ₦600,800 Starter earning cap, unlocks Watch to Earn & higher daily limits',
                   fee: 25000,
                 },
                 {
                   tier: 'Gold VIP' as const,
                   title: 'Gold VIP Tier',
-                  perk: 'Unlocks Watch to Earn & priority Ecoin payouts',
+                  perk: 'Unlimited earning past ₦600,800, unlocks Watch to Earn & priority Ecoin payouts',
                   fee: 50000,
                 },
               ].map((plan) => {
@@ -2836,192 +2913,225 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* ==================== EVEREARN 2-MINUTE MINING PAGE ==================== */}
         {subPage === 'earn' && (
           <section className="space-y-4">
-            {/* Hero Mining Session Card */}
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-5 text-white shadow-[0_14px_34px_rgba(109,40,217,0.28)]">
-              <div
-                aria-hidden="true"
-                className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent"
-              />
-              <div className="relative z-10 flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-purple-200">
-                    EverEarn Mining Hub
-                  </p>
-                  <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5 leading-snug">
-                    Mine for 2 Minutes &amp; Earn Up to ₦4,500
+            {requiresUpgradeToEarn ? (
+              <div className="rounded-3xl bg-white dark:bg-[#17092e] p-6 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto">
+                  <Crown className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-base sm:text-lg font-extrabold text-[#1e1b4b] dark:text-white">
+                    Account Upgrade Required to Continue Earning
                   </h2>
-                  <p className="text-xs text-purple-100/90 mt-1 leading-relaxed">
-                    Join any available EverEarn pool below, let your 2-minute mining
-                    session complete, and claim instant Naira rewards straight to
-                    your EverMore balance.
+                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed max-w-md mx-auto">
+                    Your dashboard balance has reached{' '}
+                    <strong className="text-[#1e1b4b] dark:text-white">
+                      ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
+                    </strong>{' '}
+                    on a Starter account. Upgrade to <strong>Silver</strong> or{' '}
+                    <strong>Gold VIP</strong> to continue mining in EverEarn pools, claiming daily bonuses, and earning rewards.
                   </p>
                 </div>
-                <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-                  <Cpu className="w-6 h-6 text-white" />
-                </div>
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() => navigateTo('upgrade')}
+                  className="w-full min-h-[46px] py-3 rounded-2xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                >
+                  <Crown className="w-4 h-4" />
+                  <span>Upgrade Account Now</span>
+                </motion.button>
               </div>
-
-              {/* Active Mining Monitor */}
-              {activeMining ? (
-                <div className="relative z-10 mt-5 pt-4 border-t border-white/15 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
+            ) : (
+              <>
+                {/* Hero Mining Session Card */}
+                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-5 text-white shadow-[0_14px_34px_rgba(109,40,217,0.28)]">
+                  <div
+                    aria-hidden="true"
+                    className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent"
+                  />
+                  <div className="relative z-10 flex items-start justify-between gap-3">
                     <div>
-                      <p className="text-[11px] font-semibold text-purple-200">
-                        {isMiningComplete ? 'Mining Complete' : 'Active Mining Session'}
+                      <p className="text-xs font-semibold text-purple-200">
+                        EverEarn Mining Hub
                       </p>
-                      <p className="text-sm font-extrabold text-white mt-0.5">
-                        {activeMining.poolName}
+                      <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5 leading-snug">
+                        Mine for 2 Minutes &amp; Earn Up to ₦4,500
+                      </h2>
+                      <p className="text-xs text-purple-100/90 mt-1 leading-relaxed">
+                        Join any available EverEarn pool below, let your 2-minute mining
+                        session complete, and claim instant Naira rewards straight to
+                        your EverMore balance.
                       </p>
                     </div>
-                    <div className="text-right">
-                      <p className="text-[11px] text-purple-200">
-                        {isMiningComplete ? 'Ready to Claim' : 'Time Remaining'}
-                      </p>
-                      <p className="font-mono-num text-lg font-extrabold text-white">
-                        {formatCountdownMMSS(miningRemainingSecs)}
-                      </p>
+                    <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                      <Cpu className="w-6 h-6 text-white" />
                     </div>
                   </div>
 
-                  {/* Live Mined Counter + Progress Bar */}
-                  <div className="rounded-2xl bg-white/12 p-4 space-y-2.5">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs text-purple-100">Mined Reward</span>
-                      <span className="font-mono-num text-2xl font-extrabold text-white">
-                        ₦{liveMinedAmount.toLocaleString('en-NG')}
-                        <span className="text-xs font-semibold text-purple-200 ml-1">
-                          / ₦{activeMining.reward.toLocaleString('en-NG')}
-                        </span>
-                      </span>
-                    </div>
-
-                    <div className="w-full h-2.5 rounded-full bg-white/20 overflow-hidden">
-                      <motion.div
-                        animate={{ width: `${Math.round(miningProgress * 100)}%` }}
-                        transition={{ duration: 0.4, ease: 'easeOut' }}
-                        className="h-full rounded-full bg-gradient-to-r from-amber-300 via-white to-purple-200"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-purple-100/90">
-                      <span>{Math.round(miningProgress * 100)}% mined</span>
-                      <span>2-minute cycle</span>
-                    </div>
-                  </div>
-
-                  {isMiningComplete ? (
-                    <motion.button
-                      type="button"
-                      whileHover={{ scale: 1.01 }}
-                      whileTap={{ scale: 0.97 }}
-                      disabled={isClaimingMining}
-                      onClick={handleClaimEverEarnReward}
-                      className="w-full min-h-[46px] py-3 rounded-2xl bg-white hover:bg-purple-50 text-[#6d28d9] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-70"
-                    >
-                      {isClaimingMining ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-4 h-4" />
-                      )}
-                      <span>
-                        {isClaimingMining
-                          ? 'Crediting Balance...'
-                          : `Claim ₦${activeMining.reward.toLocaleString('en-NG')} Now`}
-                      </span>
-                    </motion.button>
-                  ) : (
-                    <div className="flex items-center justify-center gap-2 py-2 text-xs font-semibold text-purple-100">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Mining in progress... stay tuned for payout</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="relative z-10 mt-4 pt-3.5 border-t border-white/15 flex items-center justify-between text-xs text-purple-100">
-                  <span>Pools Mined Today</span>
-                  <span className="font-mono-num font-extrabold text-white">
-                    {claimedMiningPools.length} / {EVEREARN_POOLS.length}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Available EverEarn Join Pools */}
-            <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Available EverEarn Pools
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-0.5">
-                    Select a pool to join and mine for 2 minutes.
-                  </p>
-                </div>
-                <span className="font-mono-num text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                  Up to ₦4,500
-                </span>
-              </div>
-
-              <div className="space-y-2.5">
-                {EVEREARN_POOLS.map((pool) => {
-                  const isClaimed = claimedMiningPools.includes(pool.id);
-                  const isActiveThis = activeMining?.poolId === pool.id;
-                  const isDisabled =
-                    isClaimed || (Boolean(activeMining) && !isActiveThis);
-
-                  return (
-                    <div
-                      key={pool.id}
-                      className={`p-4 rounded-2xl border transition-colors flex items-center justify-between gap-3 ${
-                        isActiveThis
-                          ? 'bg-[#f3e8ff] dark:bg-[#261147] border-[#7c3aed]'
-                          : 'bg-[#faf7ff] dark:bg-[#110622] border-purple-100 dark:border-[#331860]'
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                            {pool.name}
+                  {/* Active Mining Monitor */}
+                  {activeMining ? (
+                    <div className="relative z-10 mt-5 pt-4 border-t border-white/15 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] font-semibold text-purple-200">
+                            {isMiningComplete ? 'Mining Complete' : 'Active Mining Session'}
+                          </p>
+                          <p className="text-sm font-extrabold text-white mt-0.5">
+                            {activeMining.poolName}
                           </p>
                         </div>
-                        <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                          {pool.subtitle}
-                        </p>
-                        <div className="flex items-center gap-2 text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc] pt-0.5">
-                          <span className="font-mono-num">
-                            +₦{pool.reward.toLocaleString('en-NG')}
-                          </span>
-                          <span aria-hidden="true" className="opacity-50">·</span>
-                          <span>2 min mining</span>
+                        <div className="text-right">
+                          <p className="text-[11px] text-purple-200">
+                            {isMiningComplete ? 'Ready to Claim' : 'Time Remaining'}
+                          </p>
+                          <p className="font-mono-num text-lg font-extrabold text-white">
+                            {formatCountdownMMSS(miningRemainingSecs)}
+                          </p>
                         </div>
                       </div>
 
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: isDisabled ? 1 : 0.95 }}
-                        disabled={isDisabled || isActiveThis}
-                        onClick={() => handleJoinEverEarnPool(pool)}
-                        className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                          isClaimed
-                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 cursor-default'
-                            : isActiveThis
-                            ? 'bg-[#7c3aed] text-white cursor-default'
-                            : 'bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-45 disabled:cursor-not-allowed text-white shadow-xs'
-                        }`}
-                      >
-                        {isClaimed
-                          ? 'Claimed'
-                          : isActiveThis
-                          ? isMiningComplete
-                            ? 'Ready'
-                            : 'Mining...'
-                          : 'Join & Mine'}
-                      </motion.button>
+                      {/* Live Mined Counter + Progress Bar */}
+                      <div className="rounded-2xl bg-white/12 p-4 space-y-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs text-purple-100">Mined Reward</span>
+                          <span className="font-mono-num text-2xl font-extrabold text-white">
+                            ₦{liveMinedAmount.toLocaleString('en-NG')}
+                            <span className="text-xs font-semibold text-purple-200 ml-1">
+                              / ₦{activeMining.reward.toLocaleString('en-NG')}
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="w-full h-2.5 rounded-full bg-white/20 overflow-hidden">
+                          <motion.div
+                            animate={{ width: `${Math.round(miningProgress * 100)}%` }}
+                            transition={{ duration: 0.4, ease: 'easeOut' }}
+                            className="h-full rounded-full bg-gradient-to-r from-amber-300 via-white to-purple-200"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-purple-100/90">
+                          <span>{Math.round(miningProgress * 100)}% mined</span>
+                          <span>2-minute cycle</span>
+                        </div>
+                      </div>
+
+                      {isMiningComplete ? (
+                        <motion.button
+                          type="button"
+                          whileHover={{ scale: 1.01 }}
+                          whileTap={{ scale: 0.97 }}
+                          disabled={isClaimingMining}
+                          onClick={handleClaimEverEarnReward}
+                          className="w-full min-h-[46px] py-3 rounded-2xl bg-white hover:bg-purple-50 text-[#6d28d9] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-70"
+                        >
+                          {isClaimingMining ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4" />
+                          )}
+                          <span>
+                            {isClaimingMining
+                              ? 'Crediting Balance...'
+                              : `Claim ₦${activeMining.reward.toLocaleString('en-NG')} Now`}
+                          </span>
+                        </motion.button>
+                      ) : (
+                        <div className="flex items-center justify-center gap-2 py-2 text-xs font-semibold text-purple-100">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Mining in progress... stay tuned for payout</span>
+                        </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+                  ) : (
+                    <div className="relative z-10 mt-4 pt-3.5 border-t border-white/15 flex items-center justify-between text-xs text-purple-100">
+                      <span>Pools Mined Today</span>
+                      <span className="font-mono-num font-extrabold text-white">
+                        {claimedMiningPools.length} / {EVEREARN_POOLS.length}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Available EverEarn Join Pools */}
+                <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                        Available EverEarn Pools
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-0.5">
+                        Select a pool to join and mine for 2 minutes.
+                      </p>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
+                      Up to ₦4,500
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {EVEREARN_POOLS.map((pool) => {
+                      const isClaimed = claimedMiningPools.includes(pool.id);
+                      const isActiveThis = activeMining?.poolId === pool.id;
+                      const isDisabled =
+                        isClaimed || (Boolean(activeMining) && !isActiveThis);
+
+                      return (
+                        <div
+                          key={pool.id}
+                          className={`p-4 rounded-2xl border transition-colors flex items-center justify-between gap-3 ${
+                            isActiveThis
+                              ? 'bg-[#f3e8ff] dark:bg-[#261147] border-[#7c3aed]'
+                              : 'bg-[#faf7ff] dark:bg-[#110622] border-purple-100 dark:border-[#331860]'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                                {pool.name}
+                              </p>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
+                              {pool.subtitle}
+                            </p>
+                            <div className="flex items-center gap-2 text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc] pt-0.5">
+                              <span className="font-mono-num">
+                                +₦{pool.reward.toLocaleString('en-NG')}
+                              </span>
+                              <span aria-hidden="true" className="opacity-50">·</span>
+                              <span>2 min mining</span>
+                            </div>
+                          </div>
+
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: isDisabled ? 1 : 0.95 }}
+                            disabled={isDisabled || isActiveThis}
+                            onClick={() => handleJoinEverEarnPool(pool)}
+                            className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                              isClaimed
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 cursor-default'
+                                : isActiveThis
+                                ? 'bg-[#7c3aed] text-white cursor-default'
+                                : 'bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-45 disabled:cursor-not-allowed text-white shadow-xs'
+                            }`}
+                          >
+                            {isClaimed
+                              ? 'Claimed'
+                              : isActiveThis
+                              ? isMiningComplete
+                                ? 'Ready'
+                                : 'Mining...'
+                              : 'Join & Mine'}
+                          </motion.button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
           </section>
         )}
 
@@ -3097,6 +3207,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* ==================== INVITE FRIENDS / REFERRAL PAGE ==================== */}
         {subPage === 'invite' && (
           <section className="space-y-4">
+            {requiresUpgradeToEarn && (
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Crown className="w-5 h-5 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-900 dark:text-amber-100 leading-relaxed">
+                    <p className="font-extrabold">
+                      Referral Earnings Paused at ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
+                      Your Starter account balance has reached ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}. Upgrade your account to continue receiving ₦{REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} referral bonuses.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('upgrade')}
+                  className="px-4 py-2 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Upgrade Account
+                </button>
+              </div>
+            )}
             <div className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mx-auto">
                 <UserPlus className="w-6 h-6" />

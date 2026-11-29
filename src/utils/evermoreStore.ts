@@ -126,6 +126,7 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
 };
 
 export const REFERRAL_REWARD_AMOUNT = 3500;
+export const EARNING_UPGRADE_CAP = 600800;
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -467,6 +468,13 @@ export async function applyReferralReward(
 
     const refData = matchedReferrer.data;
     const prevBalance = typeof refData.balance === 'number' ? refData.balance : 0;
+    const referrerTier =
+      refData.accountTier === 'Silver' || refData.accountTier === 'Gold VIP'
+        ? refData.accountTier
+        : 'Starter';
+    if (referrerTier === 'Starter' && prevBalance >= EARNING_UPGRADE_CAP) {
+      return false;
+    }
     const prevEarned = typeof refData.earnedTotal === 'number' ? refData.earnedTotal : 0;
     const prevInvites = typeof refData.invitesCount === 'number' ? refData.invitesCount : 0;
     const prevTransactions = Array.isArray(refData.transactions)
