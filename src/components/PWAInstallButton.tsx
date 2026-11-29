@@ -40,7 +40,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           className={`w-full py-2.5 px-3 rounded-full bg-[#f3e8ff] dark:bg-[#261147] hover:bg-[#e9d5ff] dark:hover:bg-[#32175c] text-[#7c3aed] dark:text-[#c084fc] font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${className}`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Install INCOME-PRO App</span>
+          <span>Install EverMore App</span>
         </button>
       ) : variant === 'card' ? (
         <button
@@ -55,7 +55,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={handleClick}
-          aria-label="Install INCOME-PRO App"
+          aria-label="Install EverMore App"
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0 ${className}`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
@@ -70,15 +70,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <div className="flex items-center gap-3">
                 <img
                   src="/pwa-192x192.png"
-                  alt="INCOME-PRO App Icon"
+                  alt="EverMore App Icon"
                   className="w-12 h-12 rounded-2xl shadow-md border border-purple-200 dark:border-[#3b1c6e] shrink-0"
                 />
                 <div>
                   <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    {isIOS ? 'Install on iPhone / iPad' : 'Install INCOME-PRO App'}
+                    {isIOS ? 'Install on iPhone / iPad' : 'Install EverMore App'}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                    Add INCOME-PRO to your home screen for instant launch.
+                    Add EverMore to your home screen for instant launch.
                   </p>
                 </div>
               </div>
@@ -121,7 +121,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <span>
                     Open your browser menu (<strong>⋮</strong> or{' '}
                     <strong>Install icon</strong> in the address bar) and choose{' '}
-                    <strong>Install INCOME-PRO</strong> or{' '}
+                    <strong>Install EverMore</strong> or{' '}
                     <strong>Add to Home Screen</strong>.
                   </span>
                 </p>

@@ -712,7 +712,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                         </div>
                         <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                          {isAdmin ? 'INCOME-PRO Support' : selectedThread.userName} · {timeLabel}
+                          {isAdmin ? 'EverMore Support' : selectedThread.userName} · {timeLabel}
                         </span>
                       </div>
                     );
@@ -881,7 +881,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         accountName: e.target.value,
                       }))
                     }
-                    placeholder="e.g. INCOME-PRO Technologies Ltd"
+                    placeholder="e.g. EverMore Technologies Ltd"
                     required
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs sm:text-sm focus:outline-none focus:border-[#7c3aed]"
                   />

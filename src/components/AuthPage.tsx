@@ -299,7 +299,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label
-                    htmlFor="incomepro-referral"
+                    htmlFor="evermore-referral"
                     className="block text-xs font-semibold text-slate-700 dark:text-purple-100/90"
                   >
                     Referral Code
@@ -311,7 +311,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <div className="relative">
                   <Gift className="w-3.5 h-3.5 text-[#7c3aed] dark:text-[#a855f7] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    id="incomepro-referral"
+                    id="evermore-referral"
                     type="text"
                     value={referralCode}
                     onChange={(e) => {

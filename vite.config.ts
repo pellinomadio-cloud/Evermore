@@ -17,10 +17,10 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'INCOME-PRO — Your Trusted Financial Partner',
-          short_name: 'INCOME-PRO',
+          name: 'EverMore — Your Trusted Financial Partner',
+          short_name: 'EverMore',
           description:
-            'Earn daily, manage payments, and grow your money securely with INCOME-PRO.',
+            'Earn daily, manage payments, and grow your money securely with EverMore.',
           theme_color: '#7c3aed',
           background_color: '#faf7ff',
           display: 'standalone',

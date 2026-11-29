@@ -112,7 +112,7 @@ export interface SupportThread {
 export const DEFAULT_COMPANY_BANK: CompanyBankDetails = {
   bankName: 'Moniepoint MFB',
   accountNumber: '8104927361',
-  accountName: 'INCOME-PRO Technologies Ltd',
+  accountName: 'EverMore Technologies Ltd',
 };
 
 export const DEFAULT_COMMUNITY_LINKS: CommunityLinks = {
@@ -127,14 +127,21 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
 
 export const REFERRAL_REWARD_AMOUNT = 3500;
 
+export function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function generateReferralCode(uid: string): string {
   let hash = 0;
   for (let i = 0; i < uid.length; i += 1) {
     hash = (hash * 31 + uid.charCodeAt(i)) >>> 0;
   }
   const partA = hash.toString(36).toUpperCase().padStart(4, 'X').slice(0, 4);
-  const partB = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'P');
-  return `IP-${partA}${partB}`;
+  const partB = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'M');
+  return `EM-${partA}${partB}`;
 }
 
 export function deriveFirebaseAuthPassword(pin: string): string {
@@ -149,7 +156,9 @@ export interface CachedUserSession {
   createdAt: string;
 }
 
-const SESSION_CACHE_KEY = 'incomepro_active_session_v1';
+const SESSION_CACHE_KEY = 'evermore_active_session_v1';
+const LEGACY_SESSION_CACHE_KEY = 'incomepro_active_session_v1';
+const WALLET_CACHE_PREFIX = 'evermore_wallet_snapshot_v1_';
 let pendingRegistrationName: string | null = null;
 let registrationInProgress = false;
 
@@ -169,7 +178,9 @@ export function getPendingRegistrationName(): string | null {
 export function loadCachedSession(): CachedUserSession | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(SESSION_CACHE_KEY);
+    const raw =
+      window.localStorage.getItem(SESSION_CACHE_KEY) ||
+      window.localStorage.getItem(LEGACY_SESSION_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedUserSession>;
     if (
@@ -202,6 +213,7 @@ export function saveCachedSession(session: CachedUserSession): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(session));
+    window.localStorage.removeItem(LEGACY_SESSION_CACHE_KEY);
   } catch {
     // ignore storage quota errors
   }
@@ -211,8 +223,60 @@ export function clearCachedSession(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(SESSION_CACHE_KEY);
+    window.localStorage.removeItem(LEGACY_SESSION_CACHE_KEY);
   } catch {
     // ignore storage errors
+  }
+}
+
+export function loadCachedWallet(uid: string): UserWalletData | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.localStorage.getItem(`${WALLET_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserWalletData>;
+    if (parsed.uid !== uid) return null;
+    return {
+      uid,
+      name: typeof parsed.name === 'string' ? parsed.name : 'User',
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+      balance: typeof parsed.balance === 'number' ? parsed.balance : 0,
+      invitesCount: typeof parsed.invitesCount === 'number' ? parsed.invitesCount : 0,
+      checkInCount: typeof parsed.checkInCount === 'number' ? parsed.checkInCount : 0,
+      earnedTotal: typeof parsed.earnedTotal === 'number' ? parsed.earnedTotal : 0,
+      purchasedCodes: Array.isArray(parsed.purchasedCodes) ? parsed.purchasedCodes : [],
+      unseenApprovedCodes: Array.isArray(parsed.unseenApprovedCodes)
+        ? parsed.unseenApprovedCodes
+        : [],
+      lastClaimDate: typeof parsed.lastClaimDate === 'string' ? parsed.lastClaimDate : null,
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      watchedVideoIds: Array.isArray(parsed.watchedVideoIds) ? parsed.watchedVideoIds : [],
+      accountTier:
+        parsed.accountTier === 'Silver' || parsed.accountTier === 'Gold VIP'
+          ? parsed.accountTier
+          : 'Starter',
+      referralCode:
+        typeof parsed.referralCode === 'string' && parsed.referralCode.trim()
+          ? parsed.referralCode.trim().toUpperCase()
+          : generateReferralCode(uid),
+      referredBy: typeof parsed.referredBy === 'string' ? parsed.referredBy : null,
+      createdAt:
+        typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedWallet(wallet: UserWalletData): void {
+  if (typeof window === 'undefined' || !wallet.uid) return;
+  try {
+    window.localStorage.setItem(
+      `${WALLET_CACHE_PREFIX}${wallet.uid}`,
+      JSON.stringify(wallet)
+    );
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -374,9 +438,10 @@ export async function applyReferralReward(
   const cleaned = rawReferralCode.trim().toUpperCase();
   if (!cleaned) return false;
 
-  const candidateCodes = cleaned.startsWith('IP-')
-    ? [cleaned]
-    : [cleaned, `IP-${cleaned}`];
+  const candidateCodes =
+    cleaned.startsWith('EM-') || cleaned.startsWith('IP-')
+      ? [cleaned]
+      : [cleaned, `EM-${cleaned}`, `IP-${cleaned}`];
 
   try {
     const newUserRef = doc(db, 'users', newUserUid);
@@ -445,12 +510,54 @@ export async function applyReferralReward(
 
 export async function updateUserWallet(
   uid: string,
-  updates: Partial<Omit<UserWalletData, 'uid' | 'createdAt'>>
+  updates: Partial<Omit<UserWalletData, 'uid' | 'createdAt'>>,
+  fallbackProfile?: {
+    name: string;
+    email: string;
+    accountTier?: 'Starter' | 'Silver' | 'Gold VIP';
+    createdAt?: string;
+    referralCode?: string;
+  }
 ): Promise<void> {
   const userPath = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
   try {
-    await updateDoc(doc(db, 'users', uid), updates);
+    await updateDoc(userRef, updates);
   } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    const isNotFound =
+      code === 'not-found' ||
+      msg.toLowerCase().includes('no document to update') ||
+      msg.toLowerCase().includes('not-found');
+
+    if (isNotFound && fallbackProfile) {
+      try {
+        const baseWallet: UserWalletData = {
+          uid,
+          name: fallbackProfile.name.trim() || fallbackProfile.email.split('@')[0] || 'User',
+          email: fallbackProfile.email.trim().toLowerCase(),
+          balance: 0,
+          invitesCount: 0,
+          checkInCount: 0,
+          earnedTotal: 0,
+          purchasedCodes: [],
+          unseenApprovedCodes: [],
+          lastClaimDate: null,
+          transactions: [],
+          watchedVideoIds: [],
+          accountTier: fallbackProfile.accountTier || 'Starter',
+          referralCode: fallbackProfile.referralCode || generateReferralCode(uid),
+          referredBy: null,
+          createdAt: fallbackProfile.createdAt || new Date().toISOString(),
+          ...updates,
+        };
+        await setDoc(userRef, baseWallet, { merge: true });
+        return;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.WRITE, userPath);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }

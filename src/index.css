@@ -26,6 +26,34 @@
   }
 }
 
+@keyframes cardSheen {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.22;
+  }
+  60% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
 .cta-glow {
   animation: pulseGlow 3.2s ease-in-out infinite;
+}
+
+.balance-card-sheen {
+  animation: cardSheen 6.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cta-glow,
+  .balance-card-sheen {
+    animation: none;
+  }
 }

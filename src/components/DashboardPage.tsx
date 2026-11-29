@@ -1,17 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpRight,
   Bell,
   Building2,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
+  Clock,
   Copy,
   CreditCard,
   Crown,
   ExternalLink,
   Eye,
   EyeOff,
+  Flame,
   Gift,
   Headphones,
   History,
@@ -52,9 +58,12 @@ import {
   getCompanyBankDetails,
   getEcoinPrices,
   getEcoinSubmissionById,
+  getLocalDateKey,
   getUpgradeSubmissionById,
+  loadCachedWallet,
   REFERRAL_REWARD_AMOUNT,
   saveCachedSession,
+  saveCachedWallet,
   sendUserSupportMessage,
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
@@ -156,27 +165,52 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onLogout,
   onOpenAdminDashboard,
 }) => {
+  const initialCachedWallet = loadCachedWallet(user.uid);
   const [subPage, setSubPage] = useState<SubPageType>('home');
   const [isLeftDrawerOpen, setIsLeftDrawerOpen] = useState(false);
   const [showKeyPrompt, setShowKeyPrompt] = useState(false);
   const [accessKeyInput, setAccessKeyInput] = useState('');
   const [accessKeyError, setAccessKeyError] = useState('');
-  const [balance, setBalance] = useState<number>(user.balance ?? 0);
+  const [balance, setBalance] = useState<number>(
+    initialCachedWallet?.balance ?? user.balance ?? 0
+  );
+  const [displayBalance, setDisplayBalance] = useState<number>(
+    initialCachedWallet?.balance ?? user.balance ?? 0
+  );
+  const [balanceDelta, setBalanceDelta] = useState<number | null>(null);
+  const [isClaiming, setIsClaiming] = useState(false);
+  const [nextClaimCountdown, setNextClaimCountdown] = useState<string>('');
   const [currencyView, setCurrencyView] = useState<'NGN' | 'ECOIN'>('NGN');
   const [hideBalance, setHideBalance] = useState(false);
-  const [invitesCount, setInvitesCount] = useState(0);
-  const [referralCode, setReferralCode] = useState<string>(() =>
-    generateReferralCode(user.uid)
+  const [invitesCount, setInvitesCount] = useState(
+    initialCachedWallet?.invitesCount ?? 0
   );
-  const [checkInCount, setCheckInCount] = useState(0);
-  const [earnedTotal, setEarnedTotal] = useState(0);
+  const [referralCode, setReferralCode] = useState<string>(
+    () => initialCachedWallet?.referralCode || generateReferralCode(user.uid)
+  );
+  const [checkInCount, setCheckInCount] = useState(
+    initialCachedWallet?.checkInCount ?? 0
+  );
+  const [earnedTotal, setEarnedTotal] = useState(
+    initialCachedWallet?.earnedTotal ?? 0
+  );
 
   // Purchased Ecoin withdrawal codes owned by this user
-  const [purchasedCodes, setPurchasedCodes] = useState<string[]>([]);
-  const [unseenApprovedCodes, setUnseenApprovedCodes] = useState<string[]>([]);
-  const [transactions, setTransactions] = useState<TransactionEntry[]>([]);
-  const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>([]);
-  const [accountTier, setAccountTier] = useState<'Starter' | 'Silver' | 'Gold VIP'>('Starter');
+  const [purchasedCodes, setPurchasedCodes] = useState<string[]>(
+    initialCachedWallet?.purchasedCodes ?? []
+  );
+  const [unseenApprovedCodes, setUnseenApprovedCodes] = useState<string[]>(
+    initialCachedWallet?.unseenApprovedCodes ?? []
+  );
+  const [transactions, setTransactions] = useState<TransactionEntry[]>(
+    initialCachedWallet?.transactions ?? []
+  );
+  const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>(
+    initialCachedWallet?.watchedVideoIds ?? []
+  );
+  const [accountTier, setAccountTier] = useState<'Starter' | 'Silver' | 'Gold VIP'>(
+    initialCachedWallet?.accountTier ?? 'Starter'
+  );
   const [activeWatchVideo, setActiveWatchVideo] = useState<{
     id: string;
     title: string;
@@ -207,7 +241,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     'idle' | 'pending' | 'approved' | 'declined'
   >('idle');
   const [newlyGeneratedCode, setNewlyGeneratedCode] = useState<string | null>(null);
-  const [lastClaimDate, setLastClaimDate] = useState<string | null>(null);
+  const [lastClaimDate, setLastClaimDate] = useState<string | null>(
+    initialCachedWallet?.lastClaimDate ?? null
+  );
 
   // Upgrade Plan Payment & Approval State
   const [selectedUpgradePlan, setSelectedUpgradePlan] = useState<{
@@ -246,6 +282,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setTransactions(wallet.transactions);
       setWatchedVideoIds(wallet.watchedVideoIds);
       setAccountTier(wallet.accountTier);
+      saveCachedWallet(wallet);
       saveCachedSession({
         uid: wallet.uid,
         name: wallet.name,
@@ -280,6 +317,55 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     };
   }, [user.uid]);
 
+  // Smooth animated balance count-up/down using requestAnimationFrame
+  const prevBalanceRef = useRef<number>(displayBalance);
+  useEffect(() => {
+    const startVal = prevBalanceRef.current;
+    const endVal = balance;
+    if (startVal === endVal) return;
+
+    const diff = endVal - startVal;
+    const duration = 550;
+    const startTime = performance.now();
+    let frameId = 0;
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = Math.round(startVal + diff * eased);
+      setDisplayBalance(current);
+      if (t < 1) {
+        frameId = requestAnimationFrame(tick);
+      } else {
+        prevBalanceRef.current = endVal;
+      }
+    };
+
+    frameId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frameId);
+      prevBalanceRef.current = endVal;
+    };
+  }, [balance]);
+
+  // Live countdown to next local midnight bonus
+  useEffect(() => {
+    const updateCountdown = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now);
+      nextMidnight.setHours(24, 0, 0, 0);
+      const diffMs = Math.max(0, nextMidnight.getTime() - now.getTime());
+      const hrs = String(Math.floor(diffMs / 3600000)).padStart(2, '0');
+      const mins = String(Math.floor((diffMs % 3600000) / 60000)).padStart(2, '0');
+      const secs = String(Math.floor((diffMs % 60000) / 1000)).padStart(2, '0');
+      setNextClaimCountdown(`${hrs}:${mins}:${secs}`);
+    };
+    updateCountdown();
+    const interval = setInterval(updateCountdown, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
   useEffect(() => {
     if (subPage === 'support' || subPage === 'help') {
       supportChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -287,6 +373,61 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   }, [subPage, supportThread?.messages.length]);
 
   const firstName = user.name.trim().split(/\s+/)[0] || 'User';
+  const greetingText = (() => {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'Good morning';
+    if (hour < 17) return 'Good afternoon';
+    return 'Good evening';
+  })();
+
+  const walletFallbackProfile = {
+    name: user.name,
+    email: user.email,
+    accountTier,
+    createdAt: user.createdAt,
+    referralCode,
+  };
+
+  const persistLocalWalletSnapshot = (overrides: {
+    balance?: number;
+    invitesCount?: number;
+    checkInCount?: number;
+    earnedTotal?: number;
+    purchasedCodes?: string[];
+    unseenApprovedCodes?: string[];
+    lastClaimDate?: string | null;
+    transactions?: TransactionEntry[];
+    watchedVideoIds?: string[];
+    accountTier?: 'Starter' | 'Silver' | 'Gold VIP';
+  }) => {
+    const nextBalance = overrides.balance ?? balance;
+    saveCachedWallet({
+      uid: user.uid,
+      name: user.name,
+      email: user.email,
+      balance: nextBalance,
+      invitesCount: overrides.invitesCount ?? invitesCount,
+      checkInCount: overrides.checkInCount ?? checkInCount,
+      earnedTotal: overrides.earnedTotal ?? earnedTotal,
+      purchasedCodes: overrides.purchasedCodes ?? purchasedCodes,
+      unseenApprovedCodes: overrides.unseenApprovedCodes ?? unseenApprovedCodes,
+      lastClaimDate:
+        overrides.lastClaimDate !== undefined ? overrides.lastClaimDate : lastClaimDate,
+      transactions: overrides.transactions ?? transactions,
+      watchedVideoIds: overrides.watchedVideoIds ?? watchedVideoIds,
+      accountTier: overrides.accountTier ?? accountTier,
+      referralCode,
+      referredBy: null,
+      createdAt: user.createdAt,
+    });
+    saveCachedSession({
+      uid: user.uid,
+      name: user.name,
+      email: user.email,
+      balance: nextBalance,
+      createdAt: user.createdAt,
+    });
+  };
 
   const navigateTo = (page: SubPageType) => {
     setWithdrawError('');
@@ -300,41 +441,76 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    }, 3600);
   };
 
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = getLocalDateKey();
   const alreadyClaimedToday = lastClaimDate === todayKey;
 
   const handleDailyClaim = async () => {
+    if (isClaiming) return;
     if (alreadyClaimedToday) {
       showToast("You've already claimed today's ₦67,000 bonus. Come back tomorrow!");
       return;
     }
+
     const reward = 67000;
+    const prevState = {
+      balance,
+      checkInCount,
+      earnedTotal,
+      lastClaimDate,
+      transactions,
+    };
     const nextBalance = balance + reward;
     const nextCheckIn = checkInCount + 1;
     const nextEarned = earnedTotal + reward;
     const entry = createTransactionEntry('Daily Check-in Bonus', reward, 'credit');
     const nextTransactions = [entry, ...transactions].slice(0, 50);
 
-    setBalance(nextBalance);
-    setCheckInCount(nextCheckIn);
-    setEarnedTotal(nextEarned);
-    setLastClaimDate(todayKey);
-    setTransactions(nextTransactions);
-    showToast('+₦67,000 daily bonus added to your balance!');
-
+    setIsClaiming(true);
     try {
-      await updateUserWallet(user.uid, {
+      await updateUserWallet(
+        user.uid,
+        {
+          balance: nextBalance,
+          checkInCount: nextCheckIn,
+          earnedTotal: nextEarned,
+          lastClaimDate: todayKey,
+          transactions: nextTransactions,
+        },
+        walletFallbackProfile
+      );
+
+      setBalance(nextBalance);
+      setCheckInCount(nextCheckIn);
+      setEarnedTotal(nextEarned);
+      setLastClaimDate(todayKey);
+      setTransactions(nextTransactions);
+      persistLocalWalletSnapshot({
         balance: nextBalance,
         checkInCount: nextCheckIn,
         earnedTotal: nextEarned,
         lastClaimDate: todayKey,
         transactions: nextTransactions,
       });
-    } catch {
-      showToast('Could not sync claim to Firebase.');
+      setBalanceDelta(reward);
+      setTimeout(() => setBalanceDelta(null), 2200);
+      showToast('+₦67,000 daily bonus saved to your EverMore balance!');
+    } catch (err) {
+      setBalance(prevState.balance);
+      setCheckInCount(prevState.checkInCount);
+      setEarnedTotal(prevState.earnedTotal);
+      setLastClaimDate(prevState.lastClaimDate);
+      setTransactions(prevState.transactions);
+      const errText = err instanceof Error ? err.message : '';
+      if (errText.toLowerCase().includes('permission')) {
+        showToast('Save blocked by Firebase Rules. Please publish firestore.rules in Firebase Console.');
+      } else {
+        showToast('Could not save reward to Firebase. Check your connection and try again.');
+      }
+    } finally {
+      setIsClaiming(false);
     }
   };
 
@@ -355,18 +531,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         );
         const nextTransactions = [entry, ...transactions].slice(0, 50);
 
-        setWatchedVideoIds(nextWatched);
-        setBalance(nextBalance);
-        setEarnedTotal(nextEarned);
-        setTransactions(nextTransactions);
-        showToast(`+₦${completed.reward.toLocaleString('en-NG')} earned from watching!`);
-
-        void updateUserWallet(user.uid, {
-          watchedVideoIds: nextWatched,
-          balance: nextBalance,
-          earnedTotal: nextEarned,
-          transactions: nextTransactions,
-        });
+        void updateUserWallet(
+          user.uid,
+          {
+            watchedVideoIds: nextWatched,
+            balance: nextBalance,
+            earnedTotal: nextEarned,
+            transactions: nextTransactions,
+          },
+          walletFallbackProfile
+        )
+          .then(() => {
+            setWatchedVideoIds(nextWatched);
+            setBalance(nextBalance);
+            setEarnedTotal(nextEarned);
+            setTransactions(nextTransactions);
+            persistLocalWalletSnapshot({
+              watchedVideoIds: nextWatched,
+              balance: nextBalance,
+              earnedTotal: nextEarned,
+              transactions: nextTransactions,
+            });
+            setBalanceDelta(completed.reward);
+            setTimeout(() => setBalanceDelta(null), 2200);
+            showToast(`+₦${completed.reward.toLocaleString('en-NG')} earned from watching!`);
+          })
+          .catch(() => {
+            showToast('Could not save Watch to Earn reward to Firebase.');
+          });
       }
       return;
     }
@@ -626,7 +818,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setWithdrawEcoinCode('');
 
     try {
-      await updateUserWallet(user.uid, {
+      await updateUserWallet(
+        user.uid,
+        {
+          balance: nextBalance,
+          transactions: nextTransactions,
+        },
+        walletFallbackProfile
+      );
+      persistLocalWalletSnapshot({
         balance: nextBalance,
         transactions: nextTransactions,
       });
@@ -663,7 +863,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setServicePhone('');
 
     try {
-      await updateUserWallet(user.uid, {
+      await updateUserWallet(
+        user.uid,
+        {
+          balance: nextBalance,
+          transactions: nextTransactions,
+        },
+        walletFallbackProfile
+      );
+      persistLocalWalletSnapshot({
         balance: nextBalance,
         transactions: nextTransactions,
       });
@@ -693,13 +901,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const handleDismissApprovedCodePopup = () => {
     setUnseenApprovedCodes([]);
-    void updateUserWallet(user.uid, { unseenApprovedCodes: [] });
+    void updateUserWallet(user.uid, { unseenApprovedCodes: [] }, walletFallbackProfile);
   };
 
   const handleUseApprovedCodeForWithdraw = () => {
     const latestCode = unseenApprovedCodes[unseenApprovedCodes.length - 1] || '';
     setUnseenApprovedCodes([]);
-    void updateUserWallet(user.uid, { unseenApprovedCodes: [] });
+    void updateUserWallet(user.uid, { unseenApprovedCodes: [] }, walletFallbackProfile);
     if (latestCode) {
       setWithdrawEcoinCode(latestCode);
     }
@@ -717,7 +925,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     const trimmed = supportMessage.trim();
     if (!trimmed || isSendingSupport) return;
     if (isAwaitingSupportReply) {
-      showToast('Please wait for INCOME-PRO Support to reply before sending another message.');
+      showToast('Please wait for EverMore Support to reply before sending another message.');
       return;
     }
 
@@ -727,7 +935,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setSupportMessage('');
     } catch (err) {
       if (err instanceof Error && err.message === 'AWAITING_SUPPORT_REPLY') {
-        showToast('Please wait for INCOME-PRO Support to reply first.');
+        showToast('Please wait for EverMore Support to reply first.');
       } else {
         showToast('Could not send message. Check your connection.');
       }
@@ -741,7 +949,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     withdraw: 'Withdraw Funds',
     ecoin: 'Buy Ecoin Code',
     ecoin_payment: 'Complete Ecoin Payment',
-    groups: 'INCOME-PRO Earner Groups',
+    groups: 'EverMore Earner Groups',
     top_earners: 'Top Earners Leaderboard',
     airtime: 'Buy Airtime',
     data: 'Buy Data Bundle',
@@ -756,48 +964,66 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     help: 'Help & Customer Care',
   };
 
+  const completedDailyMilestones =
+    (alreadyClaimedToday ? 1 : 0) + Math.min(3, watchedVideoIds.length);
+  const dailyProgressPct = Math.round((completedDailyMilestones / 4) * 100);
+
   return (
-    <div className="min-h-screen bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white pb-20 transition-colors duration-200">
-      {/* Toast Notification Banner */}
-      {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-xs w-[90%] rounded-xl bg-[#7c3aed] text-white px-3.5 py-2.5 shadow-lg flex items-center gap-2 text-xs font-semibold">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
+    <div className="min-h-screen bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white pb-24 transition-colors duration-200">
+      {/* Animated Toast Notification Banner */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92%] rounded-xl bg-[#4c1d95] dark:bg-[#7c3aed] text-white px-4 py-2.5 shadow-xl border border-white/15 flex items-center gap-2.5 text-xs font-semibold"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-purple-200" />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Top Header Bar */}
-      <header className="sticky top-0 z-30 bg-white dark:bg-[#150829] border-b border-purple-100 dark:border-[#2d1650]">
-        <div className="max-w-md mx-auto px-4 h-14 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#150829]/90 backdrop-blur-md border-b border-purple-100 dark:border-[#2d1650]">
+        <div
+          className={`${
+            subPage === 'home' ? 'max-w-md md:max-w-3xl lg:max-w-5xl' : 'max-w-md md:max-w-2xl'
+          } mx-auto px-4 h-14 flex items-center justify-between gap-3 transition-[max-width] duration-200`}
+        >
           {subPage === 'home' ? (
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.93 }}
                 onClick={() => setIsLeftDrawerOpen(true)}
                 aria-label="Open menu drawer"
-                className="cursor-pointer focus:outline-none rounded-lg active:scale-95 transition-transform"
+                className="min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center cursor-pointer focus:outline-none rounded-xl"
               >
                 <GpayLogo size="sm" iconOnly />
-              </button>
+              </motion.button>
               <div className="leading-tight truncate">
-                <p className="text-xs text-[#6b6684] dark:text-[#c4b5fd] font-normal truncate">
-                  Hi, {firstName}
+                <p className="text-[11px] text-[#6b6684] dark:text-[#c4b5fd] font-medium truncate">
+                  {greetingText}, {firstName}
                 </p>
                 <p className="text-[15px] font-extrabold tracking-tight text-[#1e1b4b] dark:text-white">
-                  INCOME-<span className="text-[#7c3aed] dark:text-[#a855f7]">PRO</span>
+                  Ever<span className="text-[#7c3aed] dark:text-[#a855f7]">More</span>
                 </p>
               </div>
             </div>
           ) : (
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => navigateTo('home')}
-                className="w-8 h-8 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center hover:bg-[#e9d5ff] transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center hover:bg-[#e9d5ff] transition-colors cursor-pointer shrink-0"
                 aria-label="Back to Dashboard"
               >
                 <ArrowLeft className="w-4 h-4 stroke-[2.2]" />
-              </button>
+              </motion.button>
               <h1 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white truncate">
                 {pageTitleMap[subPage]}
               </h1>
@@ -805,24 +1031,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           )}
 
           {/* Right Controls */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
+          <div className="flex items-center gap-2 shrink-0">
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => navigateTo('help')}
-              className="flex flex-col items-center justify-center text-[#7c3aed] dark:text-[#c084fc] hover:opacity-80 transition-opacity cursor-pointer"
+              className="min-h-[40px] px-2.5 rounded-xl flex items-center gap-1.5 text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#f3e8ff]/70 dark:hover:bg-[#220e42] transition-colors cursor-pointer"
               aria-label="Help and Support"
             >
-              <span className="text-[10px] font-extrabold leading-none mb-0.5">
-                Help
-              </span>
               <Headphones className="w-4 h-4 stroke-[2.2]" />
-            </button>
+              <span className="text-xs font-bold whitespace-nowrap">Help</span>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={onToggleDarkMode}
               aria-label="Toggle color theme"
-              className="w-8 h-8 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] border border-purple-200/80 dark:border-[#3b1c6e] flex items-center justify-center hover:border-[#7c3aed]/50 transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] border border-purple-200/80 dark:border-[#3b1c6e] flex items-center justify-center hover:border-[#7c3aed]/50 transition-colors cursor-pointer"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -838,340 +1064,540 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   strokeLinecap="round"
                 />
               </svg>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={() => navigateTo('notifications')}
               aria-label="Notifications"
-              className="p-1 text-[#4c4669] dark:text-purple-100 hover:text-[#7c3aed] transition-colors cursor-pointer relative"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[#4c4669] dark:text-purple-100 hover:bg-[#f3e8ff]/70 dark:hover:bg-[#220e42] hover:text-[#7c3aed] transition-colors cursor-pointer relative"
             >
               <Bell className="w-5 h-5 stroke-[2]" />
-            </button>
+            </motion.button>
           </div>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="max-w-md mx-auto px-3.5 pt-4 space-y-4">
-        {/* ==================== HOME DASHBOARD VIEW ==================== */}
-        {subPage === 'home' && (
-          <>
-            {/* 1. Compact Balance Card */}
-            <section className="rounded-2xl bg-white dark:bg-[#17092e] p-4 shadow-[0_6px_22px_rgba(124,58,237,0.06)] border border-purple-100 dark:border-[#31175c]">
-              <div className="flex items-center justify-between mb-2">
-                <div className="inline-flex items-center gap-1 text-[#7c3aed] dark:text-[#c084fc]">
-                  <ShieldCheck className="w-4 h-4 stroke-[2]" />
-                  <span className="text-xs font-medium">Secured</span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCurrencyView((prev) => (prev === 'NGN' ? 'ECOIN' : 'NGN'))
-                    }
-                    className="bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] px-2.5 py-0.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[#e9d5ff] transition-colors cursor-pointer"
+      <main
+        className={`${
+          subPage === 'home' ? 'max-w-md md:max-w-3xl lg:max-w-5xl' : 'max-w-md md:max-w-2xl'
+        } mx-auto px-3.5 sm:px-5 pt-4 sm:pt-6`}
+      >
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={subPage}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="space-y-4"
+          >
+            {/* ==================== HOME DASHBOARD VIEW ==================== */}
+            {subPage === 'home' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+                {/* LEFT / PRIMARY COLUMN */}
+                <div className="lg:col-span-7 space-y-4">
+                  {/* 1. Luminous Dynamic EverMore Hero Balance Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                    className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-5 sm:p-6 text-white shadow-[0_14px_34px_rgba(109,40,217,0.28)]"
                   >
-                    <ArrowLeftRight className="w-3 h-3 stroke-[2.2]" />
-                    <span>{currencyView}</span>
-                  </button>
+                    {/* Subtle Ambient Light Sheen */}
+                    <div
+                      aria-hidden="true"
+                      className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-14 -right-14 w-44 h-44 rounded-full bg-white/10 blur-2xl"
+                    />
 
-                  <button
-                    type="button"
-                    onClick={() => setHideBalance((prev) => !prev)}
-                    aria-label="Toggle balance visibility"
-                    className="text-[#6b6684] dark:text-[#c4b5fd] hover:text-[#1e1b4b] dark:hover:text-white p-0.5 cursor-pointer"
+                    {/* Card Top Metadata Row */}
+                    <div className="relative z-10 flex items-center justify-between gap-2 mb-4">
+                      <div className="flex items-center gap-1.5 text-xs text-purple-100/90 font-medium">
+                        <ShieldCheck className="w-4 h-4 text-purple-200 shrink-0" />
+                        <span>EverMore Vault</span>
+                        <span aria-hidden="true" className="opacity-60">·</span>
+                        <span>{accountTier}</span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {/* Segmented Currency Switch */}
+                        <div className="inline-flex items-center p-0.5 rounded-lg bg-white/15 backdrop-blur-xs">
+                          <button
+                            type="button"
+                            onClick={() => setCurrencyView('NGN')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              currencyView === 'NGN'
+                                ? 'bg-white text-[#6d28d9] shadow-xs'
+                                : 'text-purple-100 hover:text-white'
+                            }`}
+                          >
+                            NGN
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCurrencyView('ECOIN')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              currencyView === 'ECOIN'
+                                ? 'bg-white text-[#6d28d9] shadow-xs'
+                                : 'text-purple-100 hover:text-white'
+                            }`}
+                          >
+                            Ecoin
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setHideBalance((prev) => !prev)}
+                          aria-label="Toggle balance visibility"
+                          className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          {hideBalance ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Balance Value + Daily Claim CTA */}
+                    <div className="relative z-10 flex flex-wrap items-end justify-between gap-3 my-2">
+                      <div className="relative">
+                        <p className="text-xs text-purple-100/85 font-medium">
+                          Available Balance
+                        </p>
+                        <div className="relative inline-flex items-baseline gap-2 mt-1">
+                          <p className="font-mono-num text-3xl sm:text-4xl font-extrabold text-white leading-none tracking-tight">
+                            {hideBalance
+                              ? '••••••••'
+                              : currencyView === 'NGN'
+                              ? `₦${displayBalance.toLocaleString('en-NG')}`
+                              : `${purchasedCodes.length} Ecoin`}
+                          </p>
+
+                          <AnimatePresence>
+                            {balanceDelta !== null && (
+                              <motion.span
+                                initial={{ opacity: 0, y: 8, scale: 0.9 }}
+                                animate={{ opacity: 1, y: -6, scale: 1 }}
+                                exit={{ opacity: 0, y: -18 }}
+                                transition={{ duration: 0.3 }}
+                                className="font-mono-num text-xs font-extrabold text-amber-200 whitespace-nowrap"
+                              >
+                                +₦{balanceDelta.toLocaleString('en-NG')}
+                              </motion.span>
+                            )}
+                          </AnimatePresence>
+                        </div>
+
+                        {alreadyClaimedToday && (
+                          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-purple-100/85 font-medium">
+                            <Clock className="w-3.5 h-3.5 text-purple-200 shrink-0" />
+                            <span>
+                              Next ₦67,000 bonus in{' '}
+                              <span className="font-mono-num font-bold text-white">
+                                {nextClaimCountdown}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: alreadyClaimedToday ? 1 : 1.03 }}
+                        whileTap={{ scale: 0.96 }}
+                        disabled={isClaiming}
+                        onClick={handleDailyClaim}
+                        className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-75 ${
+                          alreadyClaimedToday
+                            ? 'bg-white/15 text-purple-100 border border-white/20'
+                            : 'bg-white text-[#6d28d9] hover:bg-purple-50 shadow-[0_8px_20px_rgba(15,5,29,0.22)]'
+                        }`}
+                      >
+                        {isClaiming ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : alreadyClaimedToday ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : (
+                          <Gift className="w-4 h-4 stroke-[2.2]" />
+                        )}
+                        <span className="whitespace-nowrap">
+                          {isClaiming
+                            ? 'Saving...'
+                            : alreadyClaimedToday
+                            ? 'Claimed Today'
+                            : 'Claim +₦67,000'}
+                        </span>
+                      </motion.button>
+                    </div>
+
+                    {/* Clean Unboxed 3-Metric Hairline Strip */}
+                    <div className="relative z-10 mt-5 pt-4 border-t border-white/15 grid grid-cols-3 divide-x divide-white/15">
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('invite')}
+                        className="text-left pr-2 hover:opacity-90 transition-opacity cursor-pointer"
+                      >
+                        <p className="text-[11px] text-purple-200/85">Referrals</p>
+                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                          {invitesCount}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleDailyClaim}
+                        className="text-left px-3 hover:opacity-90 transition-opacity cursor-pointer"
+                      >
+                        <p className="text-[11px] text-purple-200/85">Check-ins</p>
+                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                          {checkInCount}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('history')}
+                        className="text-left pl-3 hover:opacity-90 transition-opacity cursor-pointer"
+                      >
+                        <p className="text-[11px] text-purple-200/85">Total Earned</p>
+                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                          ₦{earnedTotal.toLocaleString('en-NG')}
+                        </p>
+                      </button>
+                    </div>
+                  </motion.section>
+
+                  {/* 2. Four Tactile Quick Action Buttons */}
+                  <section className="grid grid-cols-4 gap-2.5 py-1">
+                    {[
+                      {
+                        label: 'Buy Ecoin',
+                        page: 'ecoin' as SubPageType,
+                        icon: CreditCard,
+                      },
+                      {
+                        label: 'Groups',
+                        page: 'groups' as SubPageType,
+                        icon: Building2,
+                      },
+                      {
+                        label: 'Withdraw',
+                        page: 'withdraw' as SubPageType,
+                        icon: TrendingUp,
+                      },
+                      {
+                        label: 'Top Earners',
+                        page: 'top_earners' as SubPageType,
+                        icon: Crown,
+                      },
+                    ].map((action, idx) => {
+                      const IconComp = action.icon;
+                      return (
+                        <motion.button
+                          key={action.label}
+                          type="button"
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{
+                            duration: 0.24,
+                            delay: 0.05 + idx * 0.04,
+                            ease: [0.16, 1, 0.3, 1],
+                          }}
+                          whileHover={{ y: -2 }}
+                          whileTap={{ scale: 0.94 }}
+                          onClick={() => navigateTo(action.page)}
+                          className="flex flex-col items-center group cursor-pointer"
+                        >
+                          <div className="w-12 h-12 rounded-2xl bg-[#7c3aed] group-hover:bg-[#6d28d9] text-white flex items-center justify-center shadow-[0_6px_16px_rgba(124,58,237,0.26)] transition-colors">
+                            <IconComp className="w-5 h-5 stroke-[2]" />
+                          </div>
+                          <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#1e1b4b] dark:text-[#e9d5ff] whitespace-nowrap">
+                            {action.label}
+                          </span>
+                        </motion.button>
+                      );
+                    })}
+                  </section>
+
+                  {/* 3. Live Recent Activity Preview Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.3, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)]"
                   >
-                    {hideBalance ? (
-                      <EyeOff className="w-4 h-4" />
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                        Recent Activity
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('history')}
+                        className="inline-flex items-center gap-0.5 text-xs font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
+                      >
+                        <span>View All</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {transactions.length === 0 ? (
+                      <div className="py-5 text-center space-y-2">
+                        <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
+                          No transactions yet. Claim your daily ₦67,000 bonus or refer a friend to get started.
+                        </p>
+                        {!alreadyClaimedToday && (
+                          <button
+                            type="button"
+                            onClick={handleDailyClaim}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] text-xs font-bold hover:bg-[#e9d5ff] transition-colors cursor-pointer"
+                          >
+                            <Gift className="w-3.5 h-3.5" />
+                            <span>Claim Today&apos;s Bonus</span>
+                          </button>
+                        )}
+                      </div>
                     ) : (
-                      <Eye className="w-4 h-4" />
+                      <div className="divide-y divide-purple-100/80 dark:divide-[#2a134f]">
+                        {transactions.slice(0, 3).map((tx) => {
+                          const isCredit = tx.type === 'credit';
+                          return (
+                            <div
+                              key={tx.id}
+                              className="py-3 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                    isCredit
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-purple-50 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
+                                  }`}
+                                >
+                                  {isCredit ? (
+                                    <ArrowDownLeft className="w-4 h-4 stroke-[2.2]" />
+                                  ) : (
+                                    <ArrowUpRight className="w-4 h-4 stroke-[2.2]" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
+                                    {tx.title}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
+                                    {tx.date}
+                                  </p>
+                                </div>
+                              </div>
+                              <p
+                                className={`font-mono-num text-xs sm:text-sm font-extrabold shrink-0 ${
+                                  isCredit
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-[#1e1b4b] dark:text-purple-100'
+                                }`}
+                              >
+                                {isCredit ? '+' : '-'}₦
+                                {tx.amount.toLocaleString('en-NG')}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 my-1.5">
-                <div>
-                  <p className="text-xs text-[#6b6684] dark:text-[#c4b5fd] font-normal">
-                    Available Balance
-                  </p>
-                  <p className="font-mono-num text-2xl sm:text-3xl font-extrabold text-[#7c3aed] dark:text-[#a855f7] leading-tight tracking-tight mt-0.5">
-                    {hideBalance
-                      ? '****'
-                      : currencyView === 'NGN'
-                      ? `₦${balance.toLocaleString('en-NG')}`
-                      : `${purchasedCodes.length} Ecoin`}
-                  </p>
+                  </motion.section>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDailyClaim}
-                  className={`px-4 py-2 rounded-full font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
-                    alreadyClaimedToday
-                      ? 'bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
-                      : 'bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-95 text-white shadow-[0_4px_14px_rgba(124,58,237,0.3)]'
-                  }`}
-                >
-                  <Gift className="w-4 h-4 stroke-[2]" />
-                  <span>{alreadyClaimedToday ? 'Claimed' : 'Claim'}</span>
-                </button>
-              </div>
-
-              <div className="border-t border-purple-100/80 dark:border-[#2a134f] my-3" />
-
-              {/* Bottom Row: 3 Status Pills */}
-              <div className="grid grid-cols-3 gap-1.5 items-center">
-                <button
-                  type="button"
-                  onClick={() => navigateTo('invite')}
-                  className="bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] px-2 py-1 rounded-full text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-90 truncate"
-                >
-                  <Users className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{invitesCount} Invites</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDailyClaim}
-                  className="bg-[#fdf3dc] dark:bg-amber-950/60 text-[#78460a] dark:text-amber-300 px-2 py-1 rounded-full text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-90 truncate"
-                >
-                  <Gift className="w-3 h-3 text-[#d97706] shrink-0" />
-                  <span className="truncate">{checkInCount} Check-in +₦67,000</span>
-                </button>
-
-                <div className="bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] px-2 py-1 rounded-full text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center truncate">
-                  <span className="truncate">
-                    ₦{earnedTotal.toLocaleString('en-NG')} Earned
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            {/* 2. Four Circular Purple Action Buttons */}
-            <section className="grid grid-cols-4 gap-2 px-1 py-0.5">
-              <button
-                type="button"
-                onClick={() => navigateTo('ecoin')}
-                className="flex flex-col items-center group cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-full bg-[#7c3aed] group-hover:bg-[#6d28d9] group-active:scale-95 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(124,58,237,0.25)] transition-all">
-                  <CreditCard className="w-4 h-4 stroke-[2]" />
-                </div>
-                <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#7c3aed] dark:text-[#c084fc] whitespace-nowrap">
-                  Buy Ecoin
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateTo('groups')}
-                className="flex flex-col items-center group cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-full bg-[#7c3aed] group-hover:bg-[#6d28d9] group-active:scale-95 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(124,58,237,0.25)] transition-all">
-                  <Building2 className="w-4 h-4 stroke-[2]" />
-                </div>
-                <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#7c3aed] dark:text-[#c084fc] whitespace-nowrap">
-                  Groups
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateTo('withdraw')}
-                className="flex flex-col items-center group cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-full bg-[#7c3aed] group-hover:bg-[#6d28d9] group-active:scale-95 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(124,58,237,0.25)] transition-all">
-                  <TrendingUp className="w-4 h-4 stroke-[2.2]" />
-                </div>
-                <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#7c3aed] dark:text-[#c084fc] whitespace-nowrap">
-                  Withdraw
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateTo('top_earners')}
-                className="flex flex-col items-center group cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-full bg-[#7c3aed] group-hover:bg-[#6d28d9] group-active:scale-95 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(124,58,237,0.25)] transition-all">
-                  <TrendingUp className="w-4 h-4 stroke-[2.2]" />
-                </div>
-                <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#7c3aed] dark:text-[#c084fc] whitespace-nowrap">
-                  Top Earners
-                </span>
-              </button>
-            </section>
-
-            {/* 3. Eight-Service Grid Compact White Card */}
-            <section className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-[0_6px_22px_rgba(124,58,237,0.06)] border border-purple-100 dark:border-[#31175c]">
-              <div className="grid grid-cols-4 gap-y-5 gap-x-2">
-                <button
-                  type="button"
-                  onClick={() => navigateTo('airtime')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <Smartphone className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    Airtime
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('data')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <Wifi className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    Data
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('support')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <Users className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    Support
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('upgrade')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <Crown className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    Upgrade
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('watch_earn')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <PlayCircle className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-[11px] font-medium text-[#4c4669] dark:text-[#c4b5fd] text-center leading-tight">
-                    Watch to
-                    <br />
-                    Earn
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('history')}
-                  className="flex flex-col items-center group cursor-pointer relative"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <History className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    History
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('invite')}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <UserPlus className="w-4 h-4 stroke-[2]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] text-center leading-tight">
-                    Invite
-                    <br />
-                    Friends
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsLeftDrawerOpen(true)}
-                  className="flex flex-col items-center group cursor-pointer"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] flex flex-col items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                    <MoreHorizontal className="w-4 h-4 stroke-[2.5] mt-0.5" />
-                    <ChevronDown className="w-3 h-3 text-[#7c3aed] dark:text-[#c084fc] -mb-1.5 mt-0.5 stroke-[2.5]" />
-                  </div>
-                  <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd]">
-                    More
-                  </span>
-                </button>
-              </div>
-            </section>
-
-            {/* 4. Compact Bottom Telecom Promo Banner Card */}
-            <section
-              onClick={() => navigateTo('airtime')}
-              className="rounded-2xl bg-gradient-to-b from-[#f3e8ff] to-[#e9d5ff] dark:from-[#210d40] dark:to-[#150829] border border-purple-200 dark:border-[#31175c] pt-3.5 px-4 pb-0 overflow-hidden cursor-pointer shadow-xs"
-            >
-              <p className="text-center text-xs sm:text-sm font-bold text-[#7c3aed] dark:text-[#c084fc] mb-3">
-                Top up airtime &amp; data easily and stay connected.
-              </p>
-
-              <div className="flex items-end justify-between gap-2">
-                <div className="relative w-32 h-24 shrink-0 flex items-end">
-                  <div className="w-11 h-18 rounded-md bg-[#1e1b4b] text-white p-1.5 shadow-sm transform -rotate-24 translate-x-1 translate-y-1.5 border border-white/10 flex flex-col justify-between">
-                    <span className="text-[9px] font-black text-purple-300">9</span>
-                    <span className="text-[6px] text-purple-200">9mobile</span>
-                  </div>
-                  <div className="w-11 h-18 rounded-md bg-[#7c3aed] text-white p-1.5 shadow-sm transform -rotate-12 -translate-x-3 translate-y-1 border border-white/20 flex flex-col justify-between">
-                    <span className="text-[9px] font-extrabold">glo</span>
-                    <span className="text-[6px] text-white/80">Data</span>
-                  </div>
-                  <div className="w-11 h-18 rounded-md bg-[#dc2626] text-white p-1.5 shadow-sm transform -rotate-3 -translate-x-7 translate-y-1 border border-white/20 flex flex-col justify-between">
-                    <span className="text-[8px] font-bold">airtel</span>
-                    <span className="text-[6px] text-white/80">Top-up</span>
-                  </div>
-                  <div className="w-12 h-18 rounded-md bg-[#facc15] text-slate-900 p-1.5 shadow-sm transform rotate-12 -translate-x-11 translate-y-1.5 border border-white/40 flex flex-col justify-between">
-                    <span className="px-1 py-0.5 rounded-full bg-[#0284c7] text-white text-[7px] font-black italic text-center">
-                      MTN
-                    </span>
-                    <div className="w-full h-4 rounded-xs bg-[#7c3aed]/90" />
-                  </div>
-                </div>
-
-                <div className="w-36 bg-white dark:bg-[#1b0b36] rounded-t-xl border-t-3 border-x-3 border-[#1e1b4b] p-2.5 shadow-md transform rotate-2 translate-y-1">
-                  <div className="flex items-center gap-1 text-[9px] font-bold text-[#7c3aed] dark:text-[#c084fc] mb-1.5">
-                    <span>←</span>
-                    <span>Airtime</span>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center text-[7px] text-slate-400">
-                      Phone number
+                {/* RIGHT / SECONDARY COLUMN */}
+                <div className="lg:col-span-5 space-y-4">
+                  {/* 4. Dynamic Daily Earning Progress Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
+                          <Flame className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h2 className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                            Daily Earning Progress
+                          </h2>
+                          <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
+                            {completedDailyMilestones} of 4 milestones completed
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-mono-num text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                        {dailyProgressPct}%
+                      </span>
                     </div>
-                    <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center justify-between text-[7px] text-slate-400">
-                      <span>Select network</span>
-                      <span className="w-2 h-2 rounded-xs bg-[#7c3aed]" />
+
+                    <div className="w-full h-2.5 rounded-full bg-purple-100 dark:bg-[#261147] overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${dailyProgressPct}%` }}
+                        transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+                        className="h-full rounded-full bg-gradient-to-r from-[#7c3aed] to-[#a855f7]"
+                      />
                     </div>
-                    <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center text-[7px] text-slate-400">
-                      Amount
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => navigateTo('watch_earn')}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
+                          Watch to Earn
+                        </p>
+                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
+                          Up to +₦6,000
+                        </p>
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => navigateTo('invite')}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
+                          Refer &amp; Earn
+                        </p>
+                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
+                          +₦{REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} / friend
+                        </p>
+                      </motion.button>
                     </div>
-                  </div>
+                  </motion.section>
+
+                  {/* 5. Eight-Service Grid Compact White Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.3, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-[0_4px_18px_rgba(124,58,237,0.05)] border border-purple-100 dark:border-[#31175c]"
+                  >
+                    <h2 className="text-xs font-extrabold text-slate-500 dark:text-[#b794f4] mb-3.5">
+                      Services &amp; Tools
+                    </h2>
+                    <div className="grid grid-cols-4 gap-y-4 gap-x-2">
+                      {[
+                        { label: 'Airtime', icon: Smartphone, onClick: () => navigateTo('airtime') },
+                        { label: 'Data', icon: Wifi, onClick: () => navigateTo('data') },
+                        { label: 'Support', icon: Headphones, onClick: () => navigateTo('support') },
+                        { label: 'Upgrade', icon: Crown, onClick: () => navigateTo('upgrade') },
+                        { label: 'Watch', icon: PlayCircle, onClick: () => navigateTo('watch_earn') },
+                        { label: 'History', icon: History, onClick: () => navigateTo('history') },
+                        { label: 'Refer', icon: UserPlus, onClick: () => navigateTo('invite') },
+                      ].map((svc) => {
+                        const IconComp = svc.icon;
+                        return (
+                          <motion.button
+                            key={svc.label}
+                            type="button"
+                            whileHover={{ y: -2 }}
+                            whileTap={{ scale: 0.94 }}
+                            onClick={svc.onClick}
+                            className="flex flex-col items-center group cursor-pointer"
+                          >
+                            <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
+                              <IconComp className="w-4 h-4 stroke-[2]" />
+                            </div>
+                            <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
+                              {svc.label}
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+
+                      <motion.button
+                        type="button"
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.94 }}
+                        onClick={() => setIsLeftDrawerOpen(true)}
+                        className="flex flex-col items-center group cursor-pointer"
+                      >
+                        <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex flex-col items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
+                          <MoreHorizontal className="w-4 h-4 stroke-[2.5] mt-0.5" />
+                          <ChevronDown className="w-3 h-3 text-[#7c3aed] dark:text-[#c084fc] -mb-1.5 mt-0.5 stroke-[2.5]" />
+                        </div>
+                        <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
+                          More
+                        </span>
+                      </motion.button>
+                    </div>
+                  </motion.section>
+
+                  {/* 6. Compact Bottom Telecom Promo Banner Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.32, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    whileHover={{ y: -2 }}
+                    onClick={() => navigateTo('airtime')}
+                    className="rounded-2xl bg-gradient-to-b from-[#f3e8ff] to-[#e9d5ff] dark:from-[#210d40] dark:to-[#150829] border border-purple-200 dark:border-[#31175c] pt-3.5 px-4 pb-0 overflow-hidden cursor-pointer shadow-xs"
+                  >
+                    <p className="text-center text-xs sm:text-sm font-bold text-[#7c3aed] dark:text-[#c084fc] mb-3">
+                      Top up airtime &amp; data easily and stay connected.
+                    </p>
+
+                    <div className="flex items-end justify-between gap-2">
+                      <div className="relative w-32 h-24 shrink-0 flex items-end">
+                        <div className="w-11 h-18 rounded-md bg-[#1e1b4b] text-white p-1.5 shadow-sm transform -rotate-24 translate-x-1 translate-y-1.5 border border-white/10 flex flex-col justify-between">
+                          <span className="text-[9px] font-black text-purple-300">9</span>
+                          <span className="text-[6px] text-purple-200">9mobile</span>
+                        </div>
+                        <div className="w-11 h-18 rounded-md bg-[#7c3aed] text-white p-1.5 shadow-sm transform -rotate-12 -translate-x-3 translate-y-1 border border-white/20 flex flex-col justify-between">
+                          <span className="text-[9px] font-extrabold">glo</span>
+                          <span className="text-[6px] text-white/80">Data</span>
+                        </div>
+                        <div className="w-11 h-18 rounded-md bg-[#dc2626] text-white p-1.5 shadow-sm transform -rotate-3 -translate-x-7 translate-y-1 border border-white/20 flex flex-col justify-between">
+                          <span className="text-[8px] font-bold">airtel</span>
+                          <span className="text-[6px] text-white/80">Top-up</span>
+                        </div>
+                        <div className="w-12 h-18 rounded-md bg-[#facc15] text-slate-900 p-1.5 shadow-sm transform rotate-12 -translate-x-11 translate-y-1.5 border border-white/40 flex flex-col justify-between">
+                          <span className="px-1 py-0.5 rounded-full bg-[#0284c7] text-white text-[7px] font-black italic text-center">
+                            MTN
+                          </span>
+                          <div className="w-full h-4 rounded-xs bg-[#7c3aed]/90" />
+                        </div>
+                      </div>
+
+                      <div className="w-36 bg-white dark:bg-[#1b0b36] rounded-t-xl border-t-3 border-x-3 border-[#1e1b4b] p-2.5 shadow-md transform rotate-2 translate-y-1">
+                        <div className="flex items-center gap-1 text-[9px] font-bold text-[#7c3aed] dark:text-[#c084fc] mb-1.5">
+                          <span>←</span>
+                          <span>Airtime</span>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center text-[7px] text-slate-400">
+                            Phone number
+                          </div>
+                          <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center justify-between text-[7px] text-slate-400">
+                            <span>Select network</span>
+                            <span className="w-2 h-2 rounded-xs bg-[#7c3aed]" />
+                          </div>
+                          <div className="h-4 rounded-xs bg-[#faf7ff] dark:bg-[#110622] px-1.5 flex items-center text-[7px] text-slate-400">
+                            Amount
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </motion.section>
                 </div>
               </div>
-            </section>
-          </>
-        )}
+            )}
 
         {/* ==================== WITHDRAW PAGE ==================== */}
         {subPage === 'withdraw' && (
@@ -2100,7 +2526,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 <div className="space-y-2.5">
                   {[
-                    { id: 'vid-1', title: 'INCOME-PRO Wallet Intro', duration: '5s', reward: 1500 },
+                    { id: 'vid-1', title: 'EverMore Wallet Intro', duration: '5s', reward: 1500 },
                     { id: 'vid-2', title: 'Partner Brand Spotlight', duration: '5s', reward: 2000 },
                     { id: 'vid-3', title: 'Daily Cashback Promo Clip', duration: '5s', reward: 2500 },
                   ].map((video) => {
@@ -2242,20 +2668,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {subPage === 'groups' && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-3.5">
             <p className="text-xs text-slate-600 dark:text-[#c4b5fd]">
-              Join official INCOME-PRO channels on Telegram and WhatsApp to get daily
+              Join official EverMore channels on Telegram and WhatsApp to get daily
               Ecoin updates, announcements, and community support:
             </p>
             {[
               {
                 key: 'telegram',
-                title: 'INCOME-PRO Official Telegram Channel',
+                title: 'EverMore Official Telegram Channel',
                 subtitle: 'Official announcements & daily updates',
                 url: normalizeChannelUrl(communityLinks.telegramUrl),
                 icon: Send,
               },
               {
                 key: 'whatsapp',
-                title: 'INCOME-PRO Official WhatsApp Channel',
+                title: 'EverMore Official WhatsApp Channel',
                 subtitle: 'Verified community alerts & payouts',
                 url: normalizeChannelUrl(communityLinks.whatsappUrl),
                 icon: MessageCircle,
@@ -2321,7 +2747,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1 leading-relaxed">
                   Share your unique referral code or link. Whenever a friend
-                  creates an INCOME-PRO account using your code, ₦
+                  creates an EverMore account using your code, ₦
                   {REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} is credited
                   instantly to your wallet balance.
                 </p>
@@ -2409,7 +2835,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     2
                   </span>
                   <span>
-                    Your friend registers on INCOME-PRO using your link or enters
+                    Your friend registers on EverMore using your link or enters
                     your code on the registration page.
                   </span>
                 </li>
@@ -2439,7 +2865,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
                 <div>
                   <h2 className="text-xs font-extrabold text-[#1e1b4b] dark:text-white">
-                    INCOME-PRO Support
+                    EverMore Support
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
                     24/7 Customer Care Chat
@@ -2462,11 +2888,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               {/* Welcome Message */}
               <div className="flex flex-col items-start">
                 <div className="max-w-[82%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-[#f3e8ff] dark:bg-[#220e42] text-[#1e1b4b] dark:text-white text-xs leading-relaxed">
-                  Hi {firstName}! Welcome to INCOME-PRO Support. Send us a message
+                  Hi {firstName}! Welcome to EverMore Support. Send us a message
                   below and our team will reply to you directly in this chat.
                 </div>
                 <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                  INCOME-PRO Support
+                  EverMore Support
                 </span>
               </div>
 
@@ -2493,7 +2919,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                     </div>
                     <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                      {isUser ? 'You' : 'INCOME-PRO Support'} · {timeLabel}
+                      {isUser ? 'You' : 'EverMore Support'} · {timeLabel}
                     </span>
                   </div>
                 );
@@ -2507,7 +2933,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Waiting for a response from INCOME-PRO Support before you can send another message.
+                    Waiting for a response from EverMore Support before you can send another message.
                   </span>
                 </div>
               )}
@@ -2521,7 +2947,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   placeholder={
                     isAwaitingSupportReply
                       ? 'Waiting for support reply...'
-                      : 'Type your message to INCOME-PRO Support...'
+                      : 'Type your message to EverMore Support...'
                   }
                   className="flex-1 px-3.5 py-2.5 rounded-full bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed] disabled:opacity-60 disabled:cursor-not-allowed"
                 />
@@ -2554,7 +2980,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Account Secured &amp; Active
               </p>
               <p className="text-xs text-slate-600 dark:text-purple-100/80 mt-1">
-                Welcome to INCOME-PRO, {user.name}! Claim your daily +₦67,000
+                Welcome to EverMore, {user.name}! Claim your daily +₦67,000
                 check-in bonus and purchase your Ecoin code whenever you are
                 ready to withdraw.
               </p>
@@ -2593,11 +3019,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 className="w-full py-2.5 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Log Out of INCOME-PRO</span>
+                <span>Log Out of EverMore</span>
               </button>
             </div>
           </section>
         )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       {/* Left-Side Slide-Out Navigation Drawer */}

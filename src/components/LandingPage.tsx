@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowRight,
   Menu,
   X,
   ShieldCheck,
   TrendingUp,
-  Zap,
   Smartphone,
 } from 'lucide-react';
 import { GpayLogo } from './GpayLogo';
@@ -123,7 +123,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
         {/* Slide-down Drawer Menu */}
         {mobileMenuOpen && (
-          <div className="border-t border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#16082b] px-5 py-4 shadow-xl">
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="border-t border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#16082b] px-5 py-4 shadow-xl"
+          >
             <div className="max-w-5xl mx-auto flex flex-col gap-2">
               <a
                 href="#features"
@@ -169,7 +174,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </motion.div>
         )}
       </header>
 
@@ -186,11 +191,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="relative max-w-5xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 pb-12">
           <div className="max-w-2xl mx-auto text-center relative z-10">
             {/* Hero Display Typography */}
-            <div className="relative z-10">
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+              className="relative z-10"
+            >
               <p className="text-lg sm:text-xl font-medium text-[#312e81] dark:text-white leading-snug tracking-tight mb-0.5">
                 Your Trusted
               </p>
-              <h1 className="text-3xl sm:text-5xl font-extrabold leading-[1.08] tracking-tight text-[#1e1b4b] dark:text-white">
+              <h1 className="text-3xl sm:text-5xl font-extrabold leading-[1.08] tracking-tight text-[#1e1b4b] dark:text-white text-balance">
                 Financial{' '}
                 <span className="text-[#7c3aed] dark:text-[#a855f7]">
                   Partner
@@ -199,7 +209,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               <p className="mt-3.5 mx-auto text-sm sm:text-base leading-relaxed text-slate-600 dark:text-[#c4b5fd] max-w-md font-normal">
                 Earn daily, manage payments, and grow your money securely with
-                Nigeria&apos;s most trusted fintech platform.
+                EverMore&apos;s trusted fintech platform.
               </p>
 
               {/* Compact Get Started Button */}
@@ -213,31 +223,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   className="pointer-events-none absolute -inset-1.5 rounded-full border border-[#7c3aed]/20"
                 />
 
-                <button
+                <motion.button
                   type="button"
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
                   onClick={onGetStarted}
-                  className="relative z-10 bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.98] text-white font-bold text-sm pl-5 pr-1.5 py-1.5 rounded-full inline-flex items-center gap-3 shadow-[0_6px_22px_rgba(124,58,237,0.4)] transition-all cursor-pointer"
+                  className="relative z-10 bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-sm pl-5 pr-1.5 py-1.5 rounded-full inline-flex items-center gap-3 shadow-[0_6px_22px_rgba(124,58,237,0.4)] transition-colors cursor-pointer"
                 >
                   <span className="whitespace-nowrap">Get Started</span>
                   <span className="w-8 h-8 rounded-full bg-[#a78bfa]/40 flex items-center justify-center shrink-0">
                     <ArrowRight className="w-4 h-4 text-white stroke-[2.5]" />
                   </span>
-                </button>
+                </motion.button>
               </div>
-            </div>
+            </motion.div>
 
-            {/* Compact Install INCOME-PRO Card */}
+            {/* Compact Install EverMore Card */}
             {showInstallCard && (
-              <div className="relative z-10 max-w-[380px] mx-auto text-left rounded-2xl bg-gradient-to-b from-[#8b5cf6] to-[#6d28d9] p-4 sm:p-5 text-white shadow-[0_14px_35px_rgba(109,40,217,0.3)] border border-[#c084fc]/35">
+              <motion.div
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.42, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                className="relative z-10 max-w-[380px] mx-auto text-left rounded-2xl bg-gradient-to-b from-[#8b5cf6] to-[#6d28d9] p-4 sm:p-5 text-white shadow-[0_14px_35px_rgba(109,40,217,0.3)] border border-[#c084fc]/35"
+              >
                 <div className="flex items-center gap-3 mb-4">
                   <img
                     src="/pwa-192x192.png"
-                    alt="INCOME-PRO App Icon"
+                    alt="EverMore App Icon"
                     className="w-11 h-11 rounded-xl shadow-md border border-white/30 shrink-0"
                   />
                   <div>
                     <h2 className="text-base font-bold leading-snug text-white">
-                      Install INCOME-PRO
+                      Install EverMore
                     </h2>
                     <p className="text-xs text-purple-100/95 leading-snug mt-0.5">
                       Get faster access &amp; offline support
@@ -254,16 +271,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 >
                   Got It
                 </button>
-              </div>
+              </motion.div>
             )}
           </div>
 
           {/* Compact Feature Grid Below the Fold */}
           <section id="features" className="mt-10 pt-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div
+              <motion.div
                 id="earnings"
-                className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-colors"
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
+                whileHover={{ y: -3 }}
+                className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-shadow hover:shadow-md"
               >
                 <div className="w-9 h-9 rounded-xl bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mb-3">
                   <TrendingUp className="w-4 h-4" />
@@ -275,9 +296,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Put your idle funds to work and watch your balance grow every
                   single day with transparent, automated daily payouts.
                 </p>
-              </div>
+              </motion.div>
 
-              <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-colors">
+              <motion.div
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                whileHover={{ y: -3 }}
+                className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-shadow hover:shadow-md"
+              >
                 <div className="w-9 h-9 rounded-xl bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mb-3">
                   <Smartphone className="w-4 h-4" />
                 </div>
@@ -288,11 +315,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Send money to any bank in Nigeria, top up airtime and mobile
                   data, and settle utility bills within seconds.
                 </p>
-              </div>
+              </motion.div>
 
-              <div
+              <motion.div
                 id="security"
-                className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-colors sm:col-span-2 lg:col-span-1"
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, delay: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                whileHover={{ y: -3 }}
+                className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 shadow-xs transition-shadow hover:shadow-md sm:col-span-2 lg:col-span-1"
               >
                 <div className="w-9 h-9 rounded-xl bg-[#7c3aed]/15 text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mb-3">
                   <ShieldCheck className="w-4 h-4" />
@@ -304,7 +335,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Sign up in seconds with just your name, email, and a secure
                   4-digit PIN. Built for speed, simplicity, and peace of mind.
                 </p>
-              </div>
+              </motion.div>
             </div>
           </section>
         </div>
@@ -314,7 +345,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="border-t border-purple-100 dark:border-[#241042] bg-white dark:bg-[#0f051d] py-5 px-6 text-center text-[11px] text-slate-500 dark:text-[#a78bfa]">
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
           <GpayLogo size="sm" lightText={darkMode} />
-          <p>© {new Date().getFullYear()} INCOME-PRO Financial Technologies. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} EverMore Financial Technologies. All rights reserved.</p>
         </div>
       </footer>
     </div>
