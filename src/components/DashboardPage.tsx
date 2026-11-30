@@ -512,10 +512,110 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
   };
 
+  const subPageRef = useRef<SubPageType>(subPage);
+  const isLeftDrawerOpenRef = useRef<boolean>(isLeftDrawerOpen);
+  const showKeyPromptRef = useRef<boolean>(showKeyPrompt);
+  subPageRef.current = subPage;
+  isLeftDrawerOpenRef.current = isLeftDrawerOpen;
+  showKeyPromptRef.current = showKeyPrompt;
+
+  // Ensure phone/browser Back button always returns to Dashboard home from any opened page or drawer
+  useEffect(() => {
+    try {
+      const currentState = window.history.state as { evermoreNav?: boolean; subPage?: string } | null;
+      if (!currentState?.evermoreNav) {
+        window.history.replaceState({ evermoreNav: true, subPage: 'home' }, '');
+      }
+    } catch {
+      // ignore history errors
+    }
+
+    const handlePopState = () => {
+      if (showKeyPromptRef.current) {
+        setShowKeyPrompt(false);
+      }
+      if (isLeftDrawerOpenRef.current) {
+        setIsLeftDrawerOpen(false);
+      }
+      if (subPageRef.current !== 'home') {
+        setWithdrawError('');
+        setWithdrawSuccess('');
+        setServiceStatus(null);
+        setSubPage('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openLeftDrawer = () => {
+    if (!isLeftDrawerOpenRef.current && subPageRef.current === 'home') {
+      try {
+        const currentState = window.history.state as { overlay?: string } | null;
+        if (currentState?.overlay !== 'drawer') {
+          window.history.pushState({ evermoreNav: true, subPage: 'home', overlay: 'drawer' }, '');
+        }
+      } catch {
+        // ignore history errors
+      }
+    }
+    setIsLeftDrawerOpen(true);
+  };
+
+  const closeLeftDrawer = () => {
+    setIsLeftDrawerOpen(false);
+    try {
+      const currentState = window.history.state as { overlay?: string } | null;
+      if (currentState?.overlay === 'drawer') {
+        window.history.back();
+      }
+    } catch {
+      // ignore history errors
+    }
+  };
+
   const navigateTo = (page: SubPageType) => {
     setWithdrawError('');
     setWithdrawSuccess('');
     setServiceStatus(null);
+
+    if (page === 'home') {
+      if (subPageRef.current !== 'home') {
+        try {
+          const currentState = window.history.state as {
+            evermoreNav?: boolean;
+            subPage?: string;
+          } | null;
+          if (currentState?.evermoreNav && currentState.subPage && currentState.subPage !== 'home') {
+            window.history.back();
+            return;
+          }
+        } catch {
+          // fallback below
+        }
+        setSubPage('home');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    try {
+      const currentState = window.history.state as {
+        evermoreNav?: boolean;
+        subPage?: string;
+        overlay?: string;
+      } | null;
+      if (subPageRef.current === 'home' && currentState?.overlay !== 'drawer') {
+        window.history.pushState({ evermoreNav: true, subPage: page }, '');
+      } else {
+        window.history.replaceState({ evermoreNav: true, subPage: page }, '');
+      }
+    } catch {
+      // ignore history errors
+    }
+
     setSubPage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1228,7 +1328,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.93 }}
-                onClick={() => setIsLeftDrawerOpen(true)}
+                onClick={openLeftDrawer}
                 aria-label="Open menu drawer"
                 className="min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center cursor-pointer focus:outline-none rounded-xl"
               >
@@ -1313,7 +1413,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <main
         className={`${
           subPage === 'home' ? 'max-w-md md:max-w-3xl lg:max-w-5xl' : 'max-w-md md:max-w-2xl'
-        } mx-auto px-3.5 sm:px-5 pt-4 sm:pt-6`}
+        } mx-auto px-3.5 sm:px-5 pt-3 sm:pt-5`}
       >
         <AnimatePresence mode="wait">
           <motion.div
@@ -1322,46 +1422,46 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-4"
+            className="space-y-3.5"
           >
             {/* ==================== HOME DASHBOARD VIEW ==================== */}
             {subPage === 'home' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-5 items-start">
                 {/* LEFT / PRIMARY COLUMN */}
-                <div className="lg:col-span-7 space-y-4">
-                  {/* 1. Luminous Dynamic EverMore Hero Balance Card */}
+                <div className="lg:col-span-7 space-y-3.5">
+                  {/* 1. Compact Luminous EverMore Balance Card */}
                   <motion.section
-                    initial={{ opacity: 0, y: 12 }}
+                    initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-5 sm:p-6 text-white shadow-[0_14px_34px_rgba(109,40,217,0.28)]"
+                    transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+                    className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-3.5 sm:p-4 text-white shadow-[0_10px_26px_rgba(109,40,217,0.24)]"
                   >
                     {/* Subtle Ambient Light Sheen */}
                     <div
                       aria-hidden="true"
-                      className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+                      className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent"
                     />
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-14 -right-14 w-44 h-44 rounded-full bg-white/10 blur-2xl"
+                      className="pointer-events-none absolute -top-12 -right-12 w-36 h-36 rounded-full bg-white/10 blur-2xl"
                     />
 
                     {/* Card Top Metadata Row */}
-                    <div className="relative z-10 flex items-center justify-between gap-2 mb-4">
-                      <div className="flex items-center gap-1.5 text-xs text-purple-100/90 font-medium">
-                        <ShieldCheck className="w-4 h-4 text-purple-200 shrink-0" />
+                    <div className="relative z-10 flex items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-1.5 text-[11px] text-purple-100/90 font-medium">
+                        <ShieldCheck className="w-3.5 h-3.5 text-purple-200 shrink-0" />
                         <span>EverMore Vault</span>
                         <span aria-hidden="true" className="opacity-60">·</span>
                         <span>{accountTier}</span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         {/* Segmented Currency Switch */}
                         <div className="inline-flex items-center p-0.5 rounded-lg bg-white/15 backdrop-blur-xs">
                           <button
                             type="button"
                             onClick={() => setCurrencyView('NGN')}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer ${
                               currencyView === 'NGN'
                                 ? 'bg-white text-[#6d28d9] shadow-xs'
                                 : 'text-purple-100 hover:text-white'
@@ -1372,7 +1472,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           <button
                             type="button"
                             onClick={() => setCurrencyView('ECOIN')}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer ${
                               currencyView === 'ECOIN'
                                 ? 'bg-white text-[#6d28d9] shadow-xs'
                                 : 'text-purple-100 hover:text-white'
@@ -1386,25 +1486,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           type="button"
                           onClick={() => setHideBalance((prev) => !prev)}
                           aria-label="Toggle balance visibility"
-                          className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                          className="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
                         >
                           {hideBalance ? (
-                            <EyeOff className="w-4 h-4" />
+                            <EyeOff className="w-3.5 h-3.5" />
                           ) : (
-                            <Eye className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
                           )}
                         </button>
                       </div>
                     </div>
 
                     {/* Balance Value + Daily Claim CTA */}
-                    <div className="relative z-10 flex flex-wrap items-end justify-between gap-3 my-2">
+                    <div className="relative z-10 flex flex-wrap items-end justify-between gap-2.5 my-0.5">
                       <div className="relative">
-                        <p className="text-xs text-purple-100/85 font-medium">
+                        <p className="text-[11px] text-purple-100/85 font-medium">
                           Available Balance
                         </p>
-                        <div className="relative inline-flex items-baseline gap-2 mt-1">
-                          <p className="font-mono-num text-3xl sm:text-4xl font-extrabold text-white leading-none tracking-tight">
+                        <div className="relative inline-flex items-baseline gap-2 mt-0.5">
+                          <p className="font-mono-num text-2xl sm:text-[28px] font-extrabold text-white leading-none tracking-tight">
                             {hideBalance
                               ? '••••••••'
                               : currencyView === 'NGN'
@@ -1428,18 +1528,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </div>
 
                         {requiresUpgradeToEarn ? (
-                          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-200 font-semibold">
-                            <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[10.5px] text-amber-200 font-semibold">
+                            <Crown className="w-3 h-3 text-amber-300 shrink-0" />
                             <span>
-                              ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} Starter limit reached — upgrade to keep earning
+                              ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} limit reached — upgrade to earn
                             </span>
                           </div>
                         ) : (
                           alreadyClaimedToday && (
-                            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-purple-100/85 font-medium">
-                              <Clock className="w-3.5 h-3.5 text-purple-200 shrink-0" />
+                            <div className="mt-1.5 flex items-center gap-1 text-[10.5px] text-purple-100/85 font-medium">
+                              <Clock className="w-3 h-3 text-purple-200 shrink-0" />
                               <span>
-                                Next ₦67,000 bonus in{' '}
+                                Next bonus in{' '}
                                 <span className="font-mono-num font-bold text-white">
                                   {nextClaimCountdown}
                                 </span>
@@ -1455,9 +1555,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           whileHover={{ scale: 1.03 }}
                           whileTap={{ scale: 0.96 }}
                           onClick={() => navigateTo('upgrade')}
-                          className="min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer bg-amber-300 hover:bg-amber-200 text-[#2e1065] shadow-[0_8px_20px_rgba(15,5,29,0.26)]"
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl font-bold text-[11.5px] sm:text-xs inline-flex items-center gap-1.5 transition-all shrink-0 cursor-pointer bg-amber-300 hover:bg-amber-200 text-[#2e1065] shadow-[0_6px_14px_rgba(15,5,29,0.22)]"
                         >
-                          <Crown className="w-4 h-4 stroke-[2.2]" />
+                          <Crown className="w-3.5 h-3.5 stroke-[2.2]" />
                           <span className="whitespace-nowrap">Upgrade to Earn</span>
                         </motion.button>
                       ) : (
@@ -1467,18 +1567,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           whileTap={{ scale: 0.96 }}
                           disabled={isClaiming}
                           onClick={handleDailyClaim}
-                          className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-75 ${
+                          className={`min-h-[36px] px-3 py-1.5 rounded-xl font-bold text-[11.5px] sm:text-xs inline-flex items-center gap-1.5 transition-all shrink-0 cursor-pointer disabled:opacity-75 ${
                             alreadyClaimedToday
                               ? 'bg-white/15 text-purple-100 border border-white/20'
-                              : 'bg-white text-[#6d28d9] hover:bg-purple-50 shadow-[0_8px_20px_rgba(15,5,29,0.22)]'
+                              : 'bg-white text-[#6d28d9] hover:bg-purple-50 shadow-[0_6px_14px_rgba(15,5,29,0.2)]'
                           }`}
                         >
                           {isClaiming ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : alreadyClaimedToday ? (
-                            <CheckCircle2 className="w-4 h-4" />
+                            <CheckCircle2 className="w-3.5 h-3.5" />
                           ) : (
-                            <Gift className="w-4 h-4 stroke-[2.2]" />
+                            <Gift className="w-3.5 h-3.5 stroke-[2.2]" />
                           )}
                           <span className="whitespace-nowrap">
                             {isClaiming
@@ -1492,9 +1592,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </div>
 
                     {requiresUpgradeToEarn && (
-                      <div className="relative z-10 mt-4 rounded-2xl bg-amber-400/15 border border-amber-300/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
-                        <p className="text-[11px] sm:text-xs text-amber-100 leading-snug">
-                          You have hit <strong className="text-white">₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}</strong>. Upgrade your Starter account to unlock Daily Claim, EverEarn Mining, Watch to Earn, and Referral rewards again.
+                      <div className="relative z-10 mt-2.5 rounded-xl bg-amber-400/15 border border-amber-300/35 px-3 py-2 flex items-center justify-between gap-2.5">
+                        <p className="text-[11px] text-amber-100 leading-snug">
+                          You have hit <strong className="text-white">₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}</strong>. Upgrade your Starter account to resume earning.
                         </p>
                         <button
                           type="button"
@@ -1506,15 +1606,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </div>
                     )}
 
-                    {/* Clean Unboxed 3-Metric Hairline Strip */}
-                    <div className="relative z-10 mt-5 pt-4 border-t border-white/15 grid grid-cols-3 divide-x divide-white/15">
+                    {/* Compact 3-Metric Hairline Strip */}
+                    <div className="relative z-10 mt-2.5 pt-2.5 border-t border-white/15 grid grid-cols-3 divide-x divide-white/15">
                       <button
                         type="button"
                         onClick={() => navigateTo('invite')}
                         className="text-left pr-2 hover:opacity-90 transition-opacity cursor-pointer"
                       >
-                        <p className="text-[11px] text-purple-200/85">Referrals</p>
-                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                        <p className="text-[10px] text-purple-200/85">Referrals</p>
+                        <p className="font-mono-num text-xs sm:text-sm font-extrabold text-white mt-0.5 truncate">
                           {invitesCount}
                         </p>
                       </button>
@@ -1522,10 +1622,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <button
                         type="button"
                         onClick={handleDailyClaim}
-                        className="text-left px-3 hover:opacity-90 transition-opacity cursor-pointer"
+                        className="text-left px-2.5 hover:opacity-90 transition-opacity cursor-pointer"
                       >
-                        <p className="text-[11px] text-purple-200/85">Check-ins</p>
-                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                        <p className="text-[10px] text-purple-200/85">Check-ins</p>
+                        <p className="font-mono-num text-xs sm:text-sm font-extrabold text-white mt-0.5 truncate">
                           {checkInCount}
                         </p>
                       </button>
@@ -1533,10 +1633,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <button
                         type="button"
                         onClick={() => navigateTo('history')}
-                        className="text-left pl-3 hover:opacity-90 transition-opacity cursor-pointer"
+                        className="text-left pl-2.5 hover:opacity-90 transition-opacity cursor-pointer"
                       >
-                        <p className="text-[11px] text-purple-200/85">Total Earned</p>
-                        <p className="font-mono-num text-sm sm:text-base font-extrabold text-white mt-0.5 truncate">
+                        <p className="text-[10px] text-purple-200/85">Total Earned</p>
+                        <p className="font-mono-num text-xs sm:text-sm font-extrabold text-white mt-0.5 truncate">
                           ₦{earnedTotal.toLocaleString('en-NG')}
                         </p>
                       </button>
@@ -1544,7 +1644,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </motion.section>
 
                   {/* 2. Four Tactile Quick Action Buttons */}
-                  <section className="grid grid-cols-4 gap-2.5 py-1">
+                  <section className="grid grid-cols-4 gap-2 py-0.5">
                     {[
                       {
                         label: 'Buy Ecoin',
@@ -1572,11 +1672,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <motion.button
                           key={action.label}
                           type="button"
-                          initial={{ opacity: 0, y: 10 }}
+                          initial={{ opacity: 0, y: 8 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{
-                            duration: 0.24,
-                            delay: 0.05 + idx * 0.04,
+                            duration: 0.22,
+                            delay: 0.04 + idx * 0.035,
                             ease: [0.16, 1, 0.3, 1],
                           }}
                           whileHover={{ y: -2 }}
@@ -1584,10 +1684,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           onClick={() => navigateTo(action.page)}
                           className="flex flex-col items-center group cursor-pointer"
                         >
-                          <div className="w-12 h-12 rounded-2xl bg-[#7c3aed] group-hover:bg-[#6d28d9] text-white flex items-center justify-center shadow-[0_6px_16px_rgba(124,58,237,0.26)] transition-colors">
-                            <IconComp className="w-5 h-5 stroke-[2]" />
+                          <div className="w-11 h-11 rounded-xl bg-[#7c3aed] group-hover:bg-[#6d28d9] text-white flex items-center justify-center shadow-[0_5px_14px_rgba(124,58,237,0.24)] transition-colors">
+                            <IconComp className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2]" />
                           </div>
-                          <span className="mt-1.5 text-[11px] sm:text-xs font-semibold text-[#1e1b4b] dark:text-[#e9d5ff] whitespace-nowrap">
+                          <span className="mt-1 text-[11px] sm:text-xs font-semibold text-[#1e1b4b] dark:text-[#e9d5ff] whitespace-nowrap">
                             {action.label}
                           </span>
                         </motion.button>
@@ -1595,14 +1695,140 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     })}
                   </section>
 
-                  {/* 3. Live Recent Activity Preview Card */}
+                  {/* 3. Eight-Service Grid Compact White Card (Prominent Above the Fold) */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.26, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 shadow-[0_4px_18px_rgba(124,58,237,0.05)] border border-purple-100 dark:border-[#31175c]"
+                  >
+                    <h2 className="text-xs font-extrabold text-slate-500 dark:text-[#b794f4] mb-3">
+                      Services &amp; Tools
+                    </h2>
+                    <div className="grid grid-cols-4 gap-y-3.5 gap-x-2">
+                      {[
+                        { label: 'Airtime', icon: Smartphone, onClick: () => navigateTo('airtime') },
+                        { label: 'Data', icon: Wifi, onClick: () => navigateTo('data') },
+                        { label: 'Support', icon: Headphones, onClick: () => navigateTo('support') },
+                        { label: 'Upgrade', icon: Crown, onClick: () => navigateTo('upgrade') },
+                        { label: 'Watch', icon: PlayCircle, onClick: () => navigateTo('watch_earn') },
+                        { label: 'History', icon: History, onClick: () => navigateTo('history') },
+                        { label: 'Refer', icon: UserPlus, onClick: () => navigateTo('invite') },
+                      ].map((svc) => {
+                        const IconComp = svc.icon;
+                        return (
+                          <motion.button
+                            key={svc.label}
+                            type="button"
+                            whileHover={{ y: -2 }}
+                            whileTap={{ scale: 0.94 }}
+                            onClick={svc.onClick}
+                            className="flex flex-col items-center group cursor-pointer"
+                          >
+                            <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
+                              <IconComp className="w-4 h-4 stroke-[2]" />
+                            </div>
+                            <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
+                              {svc.label}
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+
+                      <motion.button
+                        type="button"
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.94 }}
+                        onClick={openLeftDrawer}
+                        className="flex flex-col items-center group cursor-pointer"
+                      >
+                        <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex flex-col items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
+                          <MoreHorizontal className="w-4 h-4 stroke-[2.5] mt-0.5" />
+                          <ChevronDown className="w-3 h-3 text-[#7c3aed] dark:text-[#c084fc] -mb-1.5 mt-0.5 stroke-[2.5]" />
+                        </div>
+                        <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
+                          More
+                        </span>
+                      </motion.button>
+                    </div>
+                  </motion.section>
+                </div>
+
+                {/* RIGHT / SECONDARY COLUMN */}
+                <div className="lg:col-span-5 space-y-3.5">
+                  {/* 4. Dynamic Daily Earning Progress Card */}
+                  <motion.section
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
+                          <Flame className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h2 className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                            Daily Earning Progress
+                          </h2>
+                          <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
+                            {completedDailyMilestones} of 4 milestones completed
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-mono-num text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                        {dailyProgressPct}%
+                      </span>
+                    </div>
+
+                    <div className="w-full h-2.5 rounded-full bg-purple-100 dark:bg-[#261147] overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${dailyProgressPct}%` }}
+                        transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+                        className="h-full rounded-full bg-gradient-to-r from-[#7c3aed] to-[#a855f7]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => navigateTo('watch_earn')}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
+                          Watch to Earn
+                        </p>
+                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
+                          Up to +₦6,000
+                        </p>
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => navigateTo('invite')}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
+                          Refer &amp; Earn
+                        </p>
+                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
+                          +₦{REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} / friend
+                        </p>
+                      </motion.button>
+                    </div>
+                  </motion.section>
+
+                  {/* 5. Live Recent Activity Preview Card */}
                   <motion.section
                     initial={{ opacity: 0, y: 12 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.3, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)]"
+                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)]"
                   >
-                    <div className="flex items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
                       <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
                         Recent Activity
                       </h2>
@@ -1617,7 +1843,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </div>
 
                     {transactions.length === 0 ? (
-                      <div className="py-5 text-center space-y-2">
+                      <div className="py-4 text-center space-y-2">
                         <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
                           No transactions yet. Claim your daily ₦67,000 bonus or refer a friend to get started.
                         </p>
@@ -1639,11 +1865,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           return (
                             <div
                               key={tx.id}
-                              className="py-3 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
+                              className="py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
                             >
-                              <div className="flex items-center gap-3 min-w-0">
+                              <div className="flex items-center gap-2.5 min-w-0">
                                 <div
-                                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                                     isCredit
                                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
                                       : 'bg-purple-50 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
@@ -1679,132 +1905,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         })}
                       </div>
                     )}
-                  </motion.section>
-                </div>
-
-                {/* RIGHT / SECONDARY COLUMN */}
-                <div className="lg:col-span-5 space-y-4">
-                  {/* 4. Dynamic Daily Earning Progress Card */}
-                  <motion.section
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.28, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 border border-purple-100 dark:border-[#31175c] shadow-[0_4px_18px_rgba(124,58,237,0.05)] space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                          <Flame className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h2 className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                            Daily Earning Progress
-                          </h2>
-                          <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
-                            {completedDailyMilestones} of 4 milestones completed
-                          </p>
-                        </div>
-                      </div>
-                      <span className="font-mono-num text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
-                        {dailyProgressPct}%
-                      </span>
-                    </div>
-
-                    <div className="w-full h-2.5 rounded-full bg-purple-100 dark:bg-[#261147] overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${dailyProgressPct}%` }}
-                        transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-                        className="h-full rounded-full bg-gradient-to-r from-[#7c3aed] to-[#a855f7]"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.97 }}
-                        onClick={() => navigateTo('watch_earn')}
-                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
-                      >
-                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
-                          Watch to Earn
-                        </p>
-                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
-                          Up to +₦6,000
-                        </p>
-                      </motion.button>
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.97 }}
-                        onClick={() => navigateTo('invite')}
-                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#331860] hover:border-[#7c3aed]/50 text-left transition-colors cursor-pointer"
-                      >
-                        <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white">
-                          Refer &amp; Earn
-                        </p>
-                        <p className="text-[10.5px] text-[#7c3aed] dark:text-[#c084fc] font-semibold">
-                          +₦{REFERRAL_REWARD_AMOUNT.toLocaleString('en-NG')} / friend
-                        </p>
-                      </motion.button>
-                    </div>
-                  </motion.section>
-
-                  {/* 5. Eight-Service Grid Compact White Card */}
-                  <motion.section
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.3, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
-                    className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-[0_4px_18px_rgba(124,58,237,0.05)] border border-purple-100 dark:border-[#31175c]"
-                  >
-                    <h2 className="text-xs font-extrabold text-slate-500 dark:text-[#b794f4] mb-3.5">
-                      Services &amp; Tools
-                    </h2>
-                    <div className="grid grid-cols-4 gap-y-4 gap-x-2">
-                      {[
-                        { label: 'Airtime', icon: Smartphone, onClick: () => navigateTo('airtime') },
-                        { label: 'Data', icon: Wifi, onClick: () => navigateTo('data') },
-                        { label: 'Support', icon: Headphones, onClick: () => navigateTo('support') },
-                        { label: 'Upgrade', icon: Crown, onClick: () => navigateTo('upgrade') },
-                        { label: 'Watch', icon: PlayCircle, onClick: () => navigateTo('watch_earn') },
-                        { label: 'History', icon: History, onClick: () => navigateTo('history') },
-                        { label: 'Refer', icon: UserPlus, onClick: () => navigateTo('invite') },
-                      ].map((svc) => {
-                        const IconComp = svc.icon;
-                        return (
-                          <motion.button
-                            key={svc.label}
-                            type="button"
-                            whileHover={{ y: -2 }}
-                            whileTap={{ scale: 0.94 }}
-                            onClick={svc.onClick}
-                            className="flex flex-col items-center group cursor-pointer"
-                          >
-                            <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                              <IconComp className="w-4 h-4 stroke-[2]" />
-                            </div>
-                            <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
-                              {svc.label}
-                            </span>
-                          </motion.button>
-                        );
-                      })}
-
-                      <motion.button
-                        type="button"
-                        whileHover={{ y: -2 }}
-                        whileTap={{ scale: 0.94 }}
-                        onClick={() => setIsLeftDrawerOpen(true)}
-                        className="flex flex-col items-center group cursor-pointer"
-                      >
-                        <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex flex-col items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
-                          <MoreHorizontal className="w-4 h-4 stroke-[2.5] mt-0.5" />
-                          <ChevronDown className="w-3 h-3 text-[#7c3aed] dark:text-[#c084fc] -mb-1.5 mt-0.5 stroke-[2.5]" />
-                        </div>
-                        <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
-                          More
-                        </span>
-                      </motion.button>
-                    </div>
                   </motion.section>
 
                   {/* 6. Compact Bottom Telecom Promo Banner Card */}
@@ -3532,7 +3632,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       >
         {/* Backdrop */}
         <div
-          onClick={() => setIsLeftDrawerOpen(false)}
+          onClick={closeLeftDrawer}
           className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
         />
 
@@ -3547,7 +3647,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <GpayLogo size="sm" lightText={darkMode} />
             <button
               type="button"
-              onClick={() => setIsLeftDrawerOpen(false)}
+              onClick={closeLeftDrawer}
               aria-label="Close drawer"
               className="w-8 h-8 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center hover:bg-[#e9d5ff] cursor-pointer"
             >
@@ -3594,8 +3694,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   key={item.label}
                   type="button"
                   onClick={() => {
-                    setIsLeftDrawerOpen(false);
-                    navigateTo(item.page);
+                    if (item.page === 'home' && subPageRef.current === 'home') {
+                      closeLeftDrawer();
+                    } else {
+                      setIsLeftDrawerOpen(false);
+                      navigateTo(item.page);
+                    }
                   }}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors cursor-pointer text-left ${
                     isActive

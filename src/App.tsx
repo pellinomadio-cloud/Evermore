@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth, analyticsPromise } from './firebase';
 import {
@@ -41,8 +41,29 @@ export default function App() {
   });
   const [authReady, setAuthReady] = useState<boolean>(() => Boolean(loadCachedSession()));
 
+  const viewRef = useRef<ViewState>(view);
+  const currentUserRef = useRef<UserAccount | null>(currentUser);
+  viewRef.current = view;
+  currentUserRef.current = currentUser;
+
   useEffect(() => {
     void analyticsPromise;
+  }, []);
+
+  // Handle phone/browser Back button for top-level views (Admin -> Dashboard, Auth -> Landing)
+  useEffect(() => {
+    const handlePopState = () => {
+      if (viewRef.current === 'admin') {
+        setView(currentUserRef.current ? 'dashboard' : 'landing');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (viewRef.current === 'login' || viewRef.current === 'register') {
+        setView('landing');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   useEffect(() => {
@@ -130,6 +151,11 @@ export default function App() {
     setCurrentUser(user);
     setDarkMode(false);
     setView('dashboard');
+    try {
+      window.history.replaceState({ evermoreNav: true, subPage: 'home' }, '');
+    } catch {
+      // ignore history errors
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -160,8 +186,12 @@ export default function App() {
         <AdminDashboard
           darkMode={darkMode}
           onExit={() => {
-            setView(currentUser ? 'dashboard' : 'landing');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (window.history.state?.evermoreView === 'admin') {
+              window.history.back();
+            } else {
+              setView(currentUser ? 'dashboard' : 'landing');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
           }}
         />
         <OfflineIndicator />
@@ -176,7 +206,13 @@ export default function App() {
           initialMode={view}
           initialReferralCode={initialReferralCode}
           darkMode={darkMode}
-          onBack={() => setView('landing')}
+          onBack={() => {
+            if (window.history.state?.evermoreView === view) {
+              window.history.back();
+            } else {
+              setView('landing');
+            }
+          }}
           onSuccess={handleAuthSuccess}
         />
         <OfflineIndicator />
@@ -193,6 +229,11 @@ export default function App() {
           onToggleDarkMode={() => setDarkMode((prev) => !prev)}
           onLogout={handleLogout}
           onOpenAdminDashboard={() => {
+            try {
+              window.history.pushState({ evermoreView: 'admin' }, '');
+            } catch {
+              // ignore history errors
+            }
             setView('admin');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
@@ -206,10 +247,20 @@ export default function App() {
     <>
       <LandingPage
         onGetStarted={() => {
+          try {
+            window.history.pushState({ evermoreView: 'register' }, '');
+          } catch {
+            // ignore history errors
+          }
           setView('register');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onLogin={() => {
+          try {
+            window.history.pushState({ evermoreView: 'login' }, '');
+          } catch {
+            // ignore history errors
+          }
           setView('login');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
