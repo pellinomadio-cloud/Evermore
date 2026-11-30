@@ -38,6 +38,8 @@ export interface UserWalletData {
   accountTier: 'Starter' | 'Silver' | 'Gold VIP';
   referralCode: string;
   referredBy: string | null;
+  isBanned?: boolean;
+  bannedReason?: string | null;
   createdAt: string;
 }
 
@@ -91,6 +93,7 @@ export interface RegisteredUserAmount {
   id: string;
   name: string;
   balance: number;
+  isBanned?: boolean;
 }
 
 export interface SupportMessage {
@@ -356,6 +359,8 @@ export async function ensureUserWallet(
             : 'Starter',
         referralCode: existingReferralCode,
         referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
+        isBanned: Boolean(data.isBanned),
+        bannedReason: typeof data.bannedReason === 'string' ? data.bannedReason : null,
         createdAt:
           typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
       };
@@ -377,6 +382,8 @@ export async function ensureUserWallet(
       accountTier: 'Starter',
       referralCode: generateReferralCode(uid),
       referredBy: null,
+      isBanned: false,
+      bannedReason: null,
       createdAt: new Date().toISOString(),
     };
 
@@ -421,6 +428,8 @@ export function subscribeUserWallet(
             ? data.referralCode.trim().toUpperCase()
             : generateReferralCode(uid),
         referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
+        isBanned: Boolean(data.isBanned),
+        bannedReason: typeof data.bannedReason === 'string' ? data.bannedReason : null,
         createdAt:
           typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
       });
@@ -429,6 +438,24 @@ export function subscribeUserWallet(
       handleFirestoreError(error, OperationType.GET, userPath);
     }
   );
+}
+
+export async function setUserBanStatus(
+  uid: string,
+  isBanned: boolean,
+  reason?: string
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      isBanned,
+      bannedReason: isBanned
+        ? reason?.trim() || 'Your account has been suspended by EverMore administration.'
+        : null,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
 }
 
 export async function applyReferralReward(
@@ -807,6 +834,43 @@ export function subscribeEcoinSubmissions(
   );
 }
 
+export function subscribeUserPendingEcoinSubmission(
+  userId: string,
+  onData: (pending: EcoinSubmission | null) => void
+): Unsubscribe {
+  const path = 'ecoinSubmissions';
+  const q = query(collection(db, path), where('userId', '==', userId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const pendingItems = snapshot.docs
+        .map((d) => d.data() as EcoinSubmission)
+        .filter((item) => item.status === 'pending')
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(pendingItems[0] || null);
+    },
+    (error) => {
+      console.warn('Pending Ecoin subscription error:', error);
+    }
+  );
+}
+
+export async function getUserPendingEcoinSubmission(
+  userId: string
+): Promise<EcoinSubmission | null> {
+  try {
+    const q = query(collection(db, 'ecoinSubmissions'), where('userId', '==', userId));
+    const snap = await getDocs(q);
+    const pendingItems = snap.docs
+      .map((d) => d.data() as EcoinSubmission)
+      .filter((item) => item.status === 'pending')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pendingItems[0] || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function approveEcoinSubmission(
   submission: EcoinSubmission
 ): Promise<string> {
@@ -896,6 +960,43 @@ export function subscribeUpgradeSubmissions(
   );
 }
 
+export function subscribeUserPendingUpgradeSubmission(
+  userId: string,
+  onData: (pending: UpgradeSubmission | null) => void
+): Unsubscribe {
+  const path = 'upgradeSubmissions';
+  const q = query(collection(db, path), where('userId', '==', userId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const pendingItems = snapshot.docs
+        .map((d) => d.data() as UpgradeSubmission)
+        .filter((item) => item.status === 'pending')
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(pendingItems[0] || null);
+    },
+    (error) => {
+      console.warn('Pending Upgrade subscription error:', error);
+    }
+  );
+}
+
+export async function getUserPendingUpgradeSubmission(
+  userId: string
+): Promise<UpgradeSubmission | null> {
+  try {
+    const q = query(collection(db, 'upgradeSubmissions'), where('userId', '==', userId));
+    const snap = await getDocs(q);
+    const pendingItems = snap.docs
+      .map((d) => d.data() as UpgradeSubmission)
+      .filter((item) => item.status === 'pending')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pendingItems[0] || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function approveUpgradeSubmission(
   submission: UpgradeSubmission
 ): Promise<'Silver' | 'Gold VIP'> {
@@ -942,6 +1043,7 @@ export async function getRegisteredUserAmounts(): Promise<{
         id: d.id,
         name: typeof data.name === 'string' ? data.name : `Member #${index + 1}`,
         balance: typeof data.balance === 'number' ? data.balance : 0,
+        isBanned: Boolean(data.isBanned),
       };
     });
     const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);
@@ -972,6 +1074,7 @@ export function subscribeRegisteredUserAmounts(
           id: d.id,
           name: typeof data.name === 'string' ? data.name : `Member #${index + 1}`,
           balance: typeof data.balance === 'number' ? data.balance : 0,
+          isBanned: Boolean(data.isBanned),
         };
       });
       const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);

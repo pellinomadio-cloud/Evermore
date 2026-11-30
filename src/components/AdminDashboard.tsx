@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
+  Ban,
   Building2,
   CheckCircle2,
   Clock,
@@ -35,6 +37,7 @@ import {
   saveCompanyBankDetails,
   saveEcoinPrices,
   sendAdminSupportReply,
+  setUserBanStatus,
   subscribeAllSupportThreads,
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
@@ -75,7 +78,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     users: RegisteredUserAmount[];
   }>({ totalUsers: 0, totalBalance: 0, users: [] });
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'payments' | 'support' | 'bank' | 'groups' | 'users'>('payments');
+  const [activeTab, setActiveTab] = useState<
+    'payments' | 'saved' | 'support' | 'bank' | 'groups' | 'users'
+  >('payments');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -250,6 +255,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleBanFromUpload = async (
+    userId: string,
+    userName: string,
+    submissionId: string,
+    kind: 'ecoin' | 'upgrade'
+  ) => {
+    setBusyId(`ban-${submissionId}`);
+    try {
+      await Promise.all([
+        setUserBanStatus(
+          userId,
+          true,
+          'Your account has been banned by administration following a payment upload review.'
+        ),
+        kind === 'ecoin'
+          ? declineEcoinSubmission(submissionId)
+          : declineUpgradeSubmission(submissionId),
+      ]);
+      showNotice(`${userName} has been banned and their upload was declined.`);
+    } catch {
+      showNotice('Failed to ban user account. Check Firestore rules.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleUserBan = async (targetUser: RegisteredUserAmount) => {
+    setBusyId(`user-ban-${targetUser.id}`);
+    const nextBanned = !targetUser.isBanned;
+    try {
+      await setUserBanStatus(
+        targetUser.id,
+        nextBanned,
+        nextBanned
+          ? 'Your account has been suspended by EverMore administration.'
+          : undefined
+      );
+      showNotice(
+        nextBanned
+          ? `${targetUser.name} has been banned.`
+          : `${targetUser.name} has been unbanned.`
+      );
+    } catch {
+      showNotice('Failed to update user ban status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSendSupportReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedThreadUserId || !replyText.trim()) return;
@@ -265,10 +319,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const pendingEcoinSubmissions = submissions.filter((s) => s.status === 'pending');
+  const pendingUpgradeSubmissions = upgradeSubmissions.filter(
+    (u) => u.status === 'pending'
+  );
+  const savedEcoinSubmissions = submissions.filter((s) => s.status !== 'pending');
+  const savedUpgradeSubmissions = upgradeSubmissions.filter(
+    (u) => u.status !== 'pending'
+  );
+
   const pendingCount =
-    submissions.filter((s) => s.status === 'pending').length +
-    upgradeSubmissions.filter((u) => u.status === 'pending').length;
-  const totalSubmissionsCount = submissions.length + upgradeSubmissions.length;
+    pendingEcoinSubmissions.length + pendingUpgradeSubmissions.length;
+  const savedCount =
+    savedEcoinSubmissions.length + savedUpgradeSubmissions.length;
   const awaitingSupportCount = supportThreads.filter((t) => t.awaitingAdminReply).length;
   const selectedThread =
     supportThreads.find((t) => t.userId === selectedThreadUserId) || null;
@@ -293,6 +356,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveTab((prev) => (prev === 'saved' ? 'payments' : 'saved'))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                activeTab === 'saved'
+                  ? 'bg-[#1e1b4b] text-white dark:bg-[#a855f7]'
+                  : 'bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#e9d5ff]'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Saved ({savedCount})</span>
+            </button>
             <button
               type="button"
               onClick={handleManualRefresh}
@@ -355,7 +432,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b]'
             }`}
           >
-            Payments ({totalSubmissionsCount})
+            Payments ({pendingCount})
           </button>
 
           <button
@@ -403,28 +480,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b]'
             }`}
           >
-            User Amounts ({userSummary.totalUsers})
+            Users ({userSummary.totalUsers})
           </button>
         </div>
 
-        {/* TAB 1: Ecoin & Account Upgrade Payment Approvals */}
+        {/* TAB 1: Pending Ecoin & Account Upgrade Payment Approvals ONLY */}
         {activeTab === 'payments' && (
           <div className="space-y-4">
             <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#7c3aed]" />
-                  <span>Uploaded Upgrade Payment Proofs</span>
+                  <span>Pending Upgrade Payment Proofs</span>
                 </h2>
+                <span className="text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc]">
+                  {pendingUpgradeSubmissions.length} pending
+                </span>
               </div>
 
-              {upgradeSubmissions.length === 0 ? (
+              {pendingUpgradeSubmissions.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
-                  No account upgrade payment receipts uploaded yet.
+                  No pending upgrade payment receipts right now.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {upgradeSubmissions.map((item) => (
+                  {pendingUpgradeSubmissions.map((item) => (
                     <div
                       key={item.id}
                       className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-3.5 space-y-3"
@@ -442,19 +522,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </p>
                         </div>
 
-                        <span
-                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 ${
-                            item.status === 'approved'
-                              ? 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                              : item.status === 'declined'
-                              ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
-                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {item.status === 'pending' && <Clock className="w-3 h-3" />}
-                          {item.status === 'approved' && <CheckCircle2 className="w-3 h-3" />}
-                          {item.status === 'declined' && <XCircle className="w-3 h-3" />}
-                          <span className="capitalize">{item.status}</span>
+                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                          <Clock className="w-3 h-3" />
+                          <span>Pending</span>
                         </span>
                       </div>
 
@@ -469,28 +539,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       )}
 
-                      {item.status === 'pending' && (
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleApproveUpgrade(item)}
-                            className="py-2 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleDeclineUpgrade(item.id)}
-                            className="py-2 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Decline</span>
-                          </button>
-                        </div>
-                      )}
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() => handleApproveUpgrade(item)}
+                          className="py-2 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() => handleDeclineUpgrade(item.id)}
+                          className="py-2 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() =>
+                            handleBanFromUpload(item.userId, item.userName, item.id, 'upgrade')
+                          }
+                          className="py-2 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Ban User</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -498,20 +577,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </section>
 
             <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#7c3aed]" />
-                  <span>Uploaded Ecoin Payment Proofs</span>
+                  <span>Pending Ecoin Payment Proofs</span>
                 </h2>
+                <span className="text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc]">
+                  {pendingEcoinSubmissions.length} pending
+                </span>
               </div>
 
-              {submissions.length === 0 ? (
+              {pendingEcoinSubmissions.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
-                  No Ecoin payment receipts have been uploaded yet.
+                  No pending Ecoin payment receipts right now.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {submissions.map((item) => (
+                  {pendingEcoinSubmissions.map((item) => (
                     <div
                       key={item.id}
                       className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-3.5 space-y-3"
@@ -529,19 +611,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </p>
                         </div>
 
-                        <span
-                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 ${
-                            item.status === 'approved'
-                              ? 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                              : item.status === 'declined'
-                              ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
-                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {item.status === 'pending' && <Clock className="w-3 h-3" />}
-                          {item.status === 'approved' && <CheckCircle2 className="w-3 h-3" />}
-                          {item.status === 'declined' && <XCircle className="w-3 h-3" />}
-                          <span className="capitalize">{item.status}</span>
+                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                          <Clock className="w-3 h-3" />
+                          <span>Pending</span>
                         </span>
                       </div>
 
@@ -556,34 +628,151 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       )}
 
-                      {item.ecoinCode && (
-                        <p className="text-[11px] font-mono-num font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                          Issued Code: {item.ecoinCode}
-                        </p>
-                      )}
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() => handleApprove(item)}
+                          className="py-2 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() => handleDecline(item.id)}
+                          className="py-2 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id || busyId === `ban-${item.id}`}
+                          onClick={() =>
+                            handleBanFromUpload(item.userId, item.userName, item.id, 'ecoin')
+                          }
+                          className="py-2 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Ban User</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
 
-                      {item.status === 'pending' && (
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleApprove(item)}
-                            className="py-2 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === item.id}
-                            onClick={() => handleDecline(item.id)}
-                            className="py-2 rounded-full border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Decline</span>
-                          </button>
-                        </div>
-                      )}
+        {/* SAVED UPLOADS VIEW (Approved & Declined Records Archived Away from Main Queue) */}
+        {activeTab === 'saved' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-2">
+                <Archive className="w-4 h-4 text-[#7c3aed]" />
+                <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                  Saved Approved &amp; Declined Uploads ({savedCount})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('payments')}
+                className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
+              >
+                ← Back to Pending
+              </button>
+            </div>
+
+            <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#b794f4]">
+                Saved Upgrade Records ({savedUpgradeSubmissions.length})
+              </h3>
+              {savedUpgradeSubmissions.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
+                  No approved or declined upgrade uploads saved yet.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {savedUpgradeSubmissions.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                          {item.userName} ·{' '}
+                          <span className="text-[#7c3aed] dark:text-[#c084fc]">
+                            ₦{item.amount.toLocaleString('en-NG')}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-[#b794f4] truncate">
+                          {item.tier} Tier · {item.receiptName}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 ${
+                          item.status === 'approved'
+                            ? 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                            : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {item.status === 'approved' ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <XCircle className="w-3 h-3" />
+                        )}
+                        <span className="capitalize">{item.status}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#b794f4]">
+                Saved Ecoin Records ({savedEcoinSubmissions.length})
+              </h3>
+              {savedEcoinSubmissions.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
+                  No approved or declined Ecoin uploads saved yet.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {savedEcoinSubmissions.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                          {item.userName} ·{' '}
+                          <span className="text-[#7c3aed] dark:text-[#c084fc]">
+                            ₦{item.amount.toLocaleString('en-NG')}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-[#b794f4] truncate">
+                          {item.plan === 'standard' ? 'Standard Ecoin' : 'VIP Unlimited'}
+                          {item.ecoinCode ? ` · Code: ${item.ecoinCode}` : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 ${
+                          item.status === 'approved'
+                            ? 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                            : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {item.status === 'approved' ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <XCircle className="w-3 h-3" />
+                        )}
+                        <span className="capitalize">{item.status}</span>
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -985,14 +1174,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {userSummary.users.map((u, idx) => (
                   <div
                     key={u.id}
-                    className="py-3 flex items-center justify-between"
+                    className="py-3 flex items-center justify-between gap-2"
                   >
-                    <span className="font-semibold text-[#1e1b4b] dark:text-white">
-                      #{idx + 1} · {u.name}
-                    </span>
-                    <span className="font-mono-num font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
-                      ₦{u.balance.toLocaleString('en-NG')}
-                    </span>
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="font-semibold text-[#1e1b4b] dark:text-white truncate">
+                        #{idx + 1} · {u.name}
+                      </span>
+                      {u.isBanned && (
+                        <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[10px] font-extrabold shrink-0">
+                          Banned
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="font-mono-num font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                        ₦{u.balance.toLocaleString('en-NG')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busyId === `user-ban-${u.id}`}
+                        onClick={() => handleToggleUserBan(u)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                          u.isBanned
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
+                            : 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100'
+                        }`}
+                      >
+                        {u.isBanned ? 'Unban' : 'Ban'}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

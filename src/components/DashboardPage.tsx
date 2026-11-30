@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Ban,
   Bell,
   Building2,
   Calendar,
@@ -61,12 +62,15 @@ import {
   DEFAULT_ECOIN_PRICES,
   EARNING_UPGRADE_CAP,
   EcoinPrices,
+  EcoinSubmission,
   generateReferralCode,
   getCompanyBankDetails,
   getEcoinPrices,
   getEcoinSubmissionById,
   getLocalDateKey,
   getUpgradeSubmissionById,
+  getUserPendingEcoinSubmission,
+  getUserPendingUpgradeSubmission,
   loadCachedWallet,
   REFERRAL_REWARD_AMOUNT,
   saveCachedSession,
@@ -75,11 +79,14 @@ import {
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
   subscribeEcoinPrices,
+  subscribeUserPendingEcoinSubmission,
+  subscribeUserPendingUpgradeSubmission,
   subscribeUserSupportThread,
   subscribeUserWallet,
   SupportThread,
   TransactionEntry,
   updateUserWallet,
+  UpgradeSubmission,
 } from '../utils/evermoreStore';
 
 interface DashboardPageProps {
@@ -387,6 +394,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     'idle' | 'pending' | 'approved' | 'declined'
   >('idle');
 
+  // Pending upload locks, ban status, and online connectivity state
+  const [pendingEcoinSub, setPendingEcoinSub] = useState<EcoinSubmission | null>(null);
+  const [pendingUpgradeSub, setPendingUpgradeSub] = useState<UpgradeSubmission | null>(null);
+  const [isBanned, setIsBanned] = useState<boolean>(Boolean(initialCachedWallet?.isBanned));
+  const [bannedReason, setBannedReason] = useState<string | null>(
+    initialCachedWallet?.bannedReason ?? null
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const isOnlineRef = useRef<boolean>(isOnline);
+  isOnlineRef.current = isOnline;
+
   // Utility / Service Pages Form State
   const [serviceNetwork, setServiceNetwork] = useState('MTN');
   const [servicePhone, setServicePhone] = useState('');
@@ -397,7 +417,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [isSendingSupport, setIsSendingSupport] = useState(false);
   const supportChatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Real-time Firestore subscriptions for user wallet, company bank, community links, and support chat
+  // Track browser online / offline status
+  useEffect(() => {
+    const handleOnline = () => {
+      isOnlineRef.current = true;
+      setIsOnline(true);
+    };
+    const handleOffline = () => {
+      isOnlineRef.current = false;
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Real-time Firestore subscriptions for user wallet, pending uploads, company bank, community links, and support chat
   useEffect(() => {
     const unsubWallet = subscribeUserWallet(user.uid, (wallet) => {
       setBalance(wallet.balance);
@@ -411,6 +449,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setTransactions(wallet.transactions);
       setWatchedVideoIds(wallet.watchedVideoIds);
       setAccountTier(wallet.accountTier);
+      setIsBanned(Boolean(wallet.isBanned));
+      setBannedReason(wallet.bannedReason ?? null);
       saveCachedWallet(wallet);
       saveCachedSession({
         uid: wallet.uid,
@@ -419,6 +459,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         balance: wallet.balance,
         createdAt: wallet.createdAt,
       });
+    });
+
+    const unsubPendingEcoin = subscribeUserPendingEcoinSubmission(user.uid, (pending) => {
+      setPendingEcoinSub(pending);
+      if (pending) {
+        setActiveSubmissionId(pending.id);
+        setPaymentProofFile(pending.receiptName);
+        setSelectedEcoinPlan(pending.plan);
+      }
+    });
+
+    const unsubPendingUpgrade = subscribeUserPendingUpgradeSubmission(user.uid, (pending) => {
+      setPendingUpgradeSub(pending);
+      if (pending) {
+        setActiveUpgradeSubId(pending.id);
+        setUpgradeProofFile(pending.receiptName);
+        setSelectedUpgradePlan({ tier: pending.tier, fee: pending.amount });
+      }
     });
 
     const unsubBank = subscribeCompanyBankDetails((details) => {
@@ -439,6 +497,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
     return () => {
       unsubWallet();
+      unsubPendingEcoin();
+      unsubPendingUpgrade();
       unsubBank();
       unsubPrices();
       unsubLinks();
@@ -547,6 +607,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       accountTier: overrides.accountTier ?? accountTier,
       referralCode,
       referredBy: null,
+      isBanned,
+      bannedReason,
       createdAt: user.createdAt,
     });
     saveCachedSession({
@@ -622,7 +684,62 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const isOnlineOnlyPage = (p: SubPageType) =>
+    p === 'ecoin' || p === 'ecoin_payment' || p === 'upgrade' || p === 'upgrade_payment';
+
+  // Kick user back to Dashboard home if connection drops while on Ecoin or Upgrade pages
+  useEffect(() => {
+    if (!isOnline && isOnlineOnlyPage(subPage)) {
+      setSubPage('home');
+      setToastMessage('You are offline. Ecoin and Upgrade pages require an internet connection.');
+    }
+  }, [isOnline, subPage]);
+
+  // Auto-refresh Ecoin / Upgrade status if admin approves or declines while user is on the waiting screen
+  useEffect(() => {
+    if (
+      subPage === 'ecoin_payment' &&
+      paymentApprovalStatus === 'pending' &&
+      !pendingEcoinSub &&
+      activeSubmissionId
+    ) {
+      void getEcoinSubmissionById(activeSubmissionId).then((match) => {
+        if (!match) return;
+        if (match.status === 'approved' && match.ecoinCode) {
+          setNewlyGeneratedCode(match.ecoinCode);
+          setPaymentApprovalStatus('approved');
+        } else if (match.status === 'declined') {
+          setPaymentApprovalStatus('declined');
+        }
+      });
+    }
+  }, [subPage, paymentApprovalStatus, pendingEcoinSub, activeSubmissionId]);
+
+  useEffect(() => {
+    if (
+      subPage === 'upgrade_payment' &&
+      upgradeApprovalStatus === 'pending' &&
+      !pendingUpgradeSub &&
+      activeUpgradeSubId
+    ) {
+      void getUpgradeSubmissionById(activeUpgradeSubId).then((match) => {
+        if (!match) return;
+        if (match.status === 'approved') {
+          setAccountTier(match.tier);
+          setUpgradeApprovalStatus('approved');
+        } else if (match.status === 'declined') {
+          setUpgradeApprovalStatus('declined');
+        }
+      });
+    }
+  }, [subPage, upgradeApprovalStatus, pendingUpgradeSub, activeUpgradeSubId]);
+
   const navigateTo = (page: SubPageType) => {
+    if (!isOnlineRef.current && isOnlineOnlyPage(page)) {
+      showToast('You are offline. Connect to the internet to open Ecoin or Upgrade pages.');
+      return;
+    }
+
     setWithdrawError('');
     setWithdrawSuccess('');
     setServiceStatus(null);
@@ -1073,6 +1190,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   ]);
 
   const handleStartPurchaseCoin = (plan?: 'standard' | 'pro') => {
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to open the Ecoin page.');
+      return;
+    }
+    if (pendingEcoinSub) {
+      setSelectedEcoinPlan(pendingEcoinSub.plan);
+      setActiveSubmissionId(pendingEcoinSub.id);
+      setPaymentProofFile(pendingEcoinSub.receiptName);
+      setPaymentApprovalStatus('pending');
+      setIsLoadingPaymentPage(false);
+      navigateTo('ecoin_payment');
+      showToast(
+        'You already have a pending Ecoin payment. Wait for approval or decline before uploading again.'
+      );
+      return;
+    }
     if (plan) {
       setSelectedEcoinPlan(plan);
     }
@@ -1101,6 +1234,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const handleSubmitPaymentForApproval = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to submit payment.');
+      return;
+    }
+    const existingPending =
+      pendingEcoinSub || (await getUserPendingEcoinSubmission(user.uid));
+    if (existingPending) {
+      setPendingEcoinSub(existingPending);
+      setActiveSubmissionId(existingPending.id);
+      setPaymentProofFile(existingPending.receiptName);
+      setPaymentApprovalStatus('pending');
+      showToast(
+        'You already have a pending Ecoin payment. Wait until it is approved or declined before uploading again.'
+      );
+      return;
+    }
     if (!paymentProofFile) {
       showToast('Please upload your payment receipt first.');
       return;
@@ -1132,9 +1281,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleCheckCompanyApproval = async () => {
-    if (!activeSubmissionId) return;
+    const targetId = activeSubmissionId || pendingEcoinSub?.id;
+    if (!targetId) return;
     try {
-      const match = await getEcoinSubmissionById(activeSubmissionId);
+      const match = await getEcoinSubmissionById(targetId);
       if (!match) return;
 
       if (match.status === 'approved' && match.ecoinCode) {
@@ -1146,7 +1296,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         showToast(`Approved! Your Ecoin code is ${match.ecoinCode}`);
       } else if (match.status === 'declined') {
         setPaymentApprovalStatus('declined');
-        showToast('Payment was declined. Please upload a valid receipt.');
+        showToast('Payment was declined. You can now upload a new receipt.');
       } else {
         showToast('Still pending review. Please check back shortly.');
       }
@@ -1156,6 +1306,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleStartUpgradePayment = (tier: 'Silver' | 'Gold VIP', fee: number) => {
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to open the Upgrade page.');
+      return;
+    }
+    if (pendingUpgradeSub) {
+      setSelectedUpgradePlan({ tier: pendingUpgradeSub.tier, fee: pendingUpgradeSub.amount });
+      setActiveUpgradeSubId(pendingUpgradeSub.id);
+      setUpgradeProofFile(pendingUpgradeSub.receiptName);
+      setUpgradeApprovalStatus('pending');
+      setIsLoadingUpgradePayment(false);
+      navigateTo('upgrade_payment');
+      showToast(
+        'You already have a pending upgrade payment. Wait for approval or decline before uploading again.'
+      );
+      return;
+    }
     setSelectedUpgradePlan({ tier, fee });
     setIsLoadingUpgradePayment(true);
     setUpgradeProofFile(null);
@@ -1180,6 +1346,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const handleSubmitUpgradeForApproval = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to submit payment.');
+      return;
+    }
+    const existingPending =
+      pendingUpgradeSub || (await getUserPendingUpgradeSubmission(user.uid));
+    if (existingPending) {
+      setPendingUpgradeSub(existingPending);
+      setActiveUpgradeSubId(existingPending.id);
+      setUpgradeProofFile(existingPending.receiptName);
+      setSelectedUpgradePlan({ tier: existingPending.tier, fee: existingPending.amount });
+      setUpgradeApprovalStatus('pending');
+      showToast(
+        'You already have a pending upgrade payment. Wait until it is approved or declined before uploading again.'
+      );
+      return;
+    }
     if (!upgradeProofFile) {
       showToast('Please upload your payment receipt first.');
       return;
@@ -1207,9 +1390,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleCheckUpgradeApproval = async () => {
-    if (!activeUpgradeSubId) return;
+    const targetId = activeUpgradeSubId || pendingUpgradeSub?.id;
+    if (!targetId) return;
     try {
-      const match = await getUpgradeSubmissionById(activeUpgradeSubId);
+      const match = await getUpgradeSubmissionById(targetId);
       if (!match) return;
 
       if (match.status === 'approved') {
@@ -1229,7 +1413,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         showToast(`Approved! Your account is now ${match.tier} Tier.`);
       } else if (match.status === 'declined') {
         setUpgradeApprovalStatus('declined');
-        showToast('Upgrade payment was declined. Please upload a valid receipt.');
+        showToast('Upgrade payment was declined. You can now upload a new receipt.');
       } else {
         showToast('Still pending review. Please check back shortly.');
       }
@@ -1476,6 +1660,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const completedDailyMilestones =
     (alreadyClaimedToday ? 1 : 0) + Math.min(3, watchedVideoIds.length);
   const dailyProgressPct = Math.round((completedDailyMilestones / 4) * 100);
+
+  if (isBanned) {
+    return (
+      <div className="min-h-screen bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white flex items-center justify-center p-5">
+        <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-[#17092e] border border-red-200 dark:border-red-900/60 shadow-xl p-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
+            <Ban className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-extrabold text-red-600 dark:text-red-400">
+              Account Banned
+            </h1>
+            <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed">
+              {bannedReason ||
+                'Your EverMore account has been suspended by the administrator due to a policy or payment verification violation.'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-100 dark:border-red-900/40 px-3.5 py-2.5 text-[11px] text-red-700 dark:text-red-300">
+            Signed in as <strong className="break-all">{user.email}</strong>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full py-3 rounded-full bg-red-600 hover:bg-red-700 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Log Out</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white pb-24 transition-colors duration-200">
@@ -2402,7 +2618,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         )}
 
         {/* ==================== BUY ECOIN PAGE (SELECT PLAN ONLY) ==================== */}
-        {subPage === 'ecoin' && (
+        {subPage === 'ecoin' && isOnline && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
             <div className="p-3.5 rounded-xl bg-[#f3e8ff] dark:bg-[#220e42] border border-purple-200 dark:border-[#3b1c6e]">
               <h2 className="text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
@@ -2413,6 +2629,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 withdrawals.
               </p>
             </div>
+
+            {pendingEcoinSub && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                    <p className="font-extrabold">
+                      Pending Ecoin Payment Under Review
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
+                      Receipt <strong>{pendingEcoinSub.receiptName}</strong> (₦
+                      {pendingEcoinSub.amount.toLocaleString('en-NG')}) is awaiting admin
+                      review. You cannot upload another Ecoin payment until it is approved
+                      or declined.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleStartPurchaseCoin(pendingEcoinSub.plan)}
+                  className="w-full py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-amber-950 font-extrabold text-xs cursor-pointer"
+                >
+                  View / Check Approval Status
+                </button>
+              </div>
+            )}
 
             {purchasedCodes.length > 0 && (
               <div className="space-y-2">
@@ -2461,11 +2703,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
+                    disabled={Boolean(pendingEcoinSub)}
                     onClick={() => handleStartPurchaseCoin('standard')}
-                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      selectedEcoinPlan === 'standard'
-                        ? 'border-[#7c3aed] bg-[#f3e8ff] dark:bg-[#261147]'
-                        : 'border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622]'
+                    className={`p-3.5 rounded-xl border text-left transition-all ${
+                      pendingEcoinSub
+                        ? 'opacity-55 cursor-not-allowed border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622]'
+                        : selectedEcoinPlan === 'standard'
+                          ? 'border-[#7c3aed] bg-[#f3e8ff] dark:bg-[#261147] cursor-pointer'
+                          : 'border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622] cursor-pointer'
                     }`}
                   >
                     <p className="text-xs font-bold text-[#1e1b4b] dark:text-white">
@@ -2481,11 +2726,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                   <button
                     type="button"
+                    disabled={Boolean(pendingEcoinSub)}
                     onClick={() => handleStartPurchaseCoin('pro')}
-                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      selectedEcoinPlan === 'pro'
-                        ? 'border-[#7c3aed] bg-[#f3e8ff] dark:bg-[#261147]'
-                        : 'border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622]'
+                    className={`p-3.5 rounded-xl border text-left transition-all ${
+                      pendingEcoinSub
+                        ? 'opacity-55 cursor-not-allowed border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622]'
+                        : selectedEcoinPlan === 'pro'
+                          ? 'border-[#7c3aed] bg-[#f3e8ff] dark:bg-[#261147] cursor-pointer'
+                          : 'border-purple-200 dark:border-[#331860] bg-[#faf7ff] dark:bg-[#110622] cursor-pointer'
                     }`}
                   >
                     <p className="text-xs font-bold text-[#1e1b4b] dark:text-white">
@@ -2503,16 +2751,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
               <button
                 type="button"
+                disabled={Boolean(pendingEcoinSub)}
                 onClick={() => handleStartPurchaseCoin(selectedEcoinPlan)}
-                className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] inline-flex items-center justify-center gap-2 cursor-pointer"
+                className={`w-full py-3 rounded-full font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 ${
+                  pendingEcoinSub
+                    ? 'bg-purple-200 dark:bg-[#261147] text-purple-600 dark:text-purple-300 cursor-not-allowed'
+                    : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer'
+                }`}
               >
                 <span>
-                  Purchase Coin (₦
-                  {(selectedEcoinPlan === 'standard'
-                    ? ecoinPrices.standardPrice
-                    : ecoinPrices.proPrice
-                  ).toLocaleString('en-NG')}
-                  )
+                  {pendingEcoinSub
+                    ? 'Awaiting Review of Current Upload'
+                    : `Purchase Coin (₦${(selectedEcoinPlan === 'standard'
+                        ? ecoinPrices.standardPrice
+                        : ecoinPrices.proPrice
+                      ).toLocaleString('en-NG')})`}
                 </span>
               </button>
             </div>
@@ -2520,7 +2773,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         )}
 
         {/* ==================== ECOIN COMPANY PAYMENT & UPLOAD PAGE ==================== */}
-        {subPage === 'ecoin_payment' && (
+        {subPage === 'ecoin_payment' && isOnline && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
             {isLoadingPaymentPage ? (
               <div className="py-10 text-center space-y-3">
@@ -2542,7 +2795,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
             ) : (
-              paymentApprovalStatus === 'idle' && (
+              !pendingEcoinSub && paymentApprovalStatus === 'idle' && (
               <>
                 <div className="space-y-1">
                   <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
@@ -2646,7 +2899,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </>
             ))}
 
-            {!isLoadingPaymentPage && paymentApprovalStatus === 'pending' && (
+            {!isLoadingPaymentPage &&
+              (paymentApprovalStatus === 'pending' || Boolean(pendingEcoinSub)) && (
               <div className="text-center py-3 space-y-3.5">
                 <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -2656,8 +2910,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     Waiting for Company Approval
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Receipt <strong>{paymentProofFile}</strong> has been submitted for
-                    review. Once approved, your Ecoin code will appear here.
+                    Receipt <strong>{paymentProofFile || pendingEcoinSub?.receiptName}</strong>{' '}
+                    has been submitted for review. You cannot upload another receipt until
+                    this payment is approved or declined.
                   </p>
                 </div>
                 <button
@@ -2843,7 +3098,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         )}
 
         {/* ==================== UPGRADE PAGE ==================== */}
-        {subPage === 'upgrade' && (
+        {subPage === 'upgrade' && isOnline && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
             <div className="p-3.5 rounded-xl bg-[#f3e8ff] dark:bg-[#220e42] flex items-center justify-between">
               <div>
@@ -2856,6 +3111,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <Crown className="w-6 h-6 text-[#7c3aed] dark:text-[#c084fc]" />
             </div>
+
+            {pendingUpgradeSub && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                    <p className="font-extrabold">
+                      Pending {pendingUpgradeSub.tier} Upgrade Under Review
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
+                      Receipt <strong>{pendingUpgradeSub.receiptName}</strong> (₦
+                      {pendingUpgradeSub.amount.toLocaleString('en-NG')}) is awaiting admin
+                      review. You cannot upload another upgrade payment until it is approved
+                      or declined.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleStartUpgradePayment(pendingUpgradeSub.tier, pendingUpgradeSub.amount)
+                  }
+                  className="w-full py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-amber-950 font-extrabold text-xs cursor-pointer"
+                >
+                  View / Check Approval Status
+                </button>
+              </div>
+            )}
 
             {requiresUpgradeToEarn && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5">
@@ -2887,6 +3170,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 },
               ].map((plan) => {
                 const isCurrent = accountTier === plan.tier;
+                const isBlockedByPending = Boolean(pendingUpgradeSub);
                 return (
                   <div
                     key={plan.tier}
@@ -2905,15 +3189,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </p>
                     <button
                       type="button"
-                      disabled={isCurrent}
+                      disabled={isCurrent || isBlockedByPending}
                       onClick={() => handleStartUpgradePayment(plan.tier, plan.fee)}
                       className={`w-full py-2.5 rounded-full font-bold text-xs ${
-                        isCurrent
-                          ? 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] cursor-default'
+                        isCurrent || isBlockedByPending
+                          ? 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] cursor-not-allowed opacity-75'
                           : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer'
                       }`}
                     >
-                      {isCurrent ? 'Active Plan' : `Select ${plan.title}`}
+                      {isCurrent
+                        ? 'Active Plan'
+                        : isBlockedByPending
+                          ? 'Awaiting Review of Current Upload'
+                          : `Select ${plan.title}`}
                     </button>
                   </div>
                 );
@@ -2923,7 +3211,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         )}
 
         {/* ==================== UPGRADE COMPANY PAYMENT & UPLOAD PAGE ==================== */}
-        {subPage === 'upgrade_payment' && (
+        {subPage === 'upgrade_payment' && isOnline && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
             {isLoadingUpgradePayment ? (
               <div className="py-10 text-center space-y-3">
@@ -2944,7 +3232,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
             ) : (
-              upgradeApprovalStatus === 'idle' && (
+              !pendingUpgradeSub && upgradeApprovalStatus === 'idle' && (
                 <>
                   <div className="space-y-1">
                     <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
@@ -3043,7 +3331,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               )
             )}
 
-            {!isLoadingUpgradePayment && upgradeApprovalStatus === 'pending' && (
+            {!isLoadingUpgradePayment &&
+              (upgradeApprovalStatus === 'pending' || Boolean(pendingUpgradeSub)) && (
               <div className="text-center py-3 space-y-3.5">
                 <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -3053,9 +3342,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     Waiting for Company Approval
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Receipt <strong>{upgradeProofFile}</strong> has been submitted for{' '}
-                    <strong>{selectedUpgradePlan.tier} Tier</strong>. Once approved,
-                    Watch to Earn will unlock.
+                    Receipt <strong>{upgradeProofFile || pendingUpgradeSub?.receiptName}</strong>{' '}
+                    has been submitted for{' '}
+                    <strong>{pendingUpgradeSub?.tier || selectedUpgradePlan.tier} Tier</strong>.
+                    You cannot upload another upgrade receipt until this payment is approved
+                    or declined.
                   </p>
                 </div>
                 <button
