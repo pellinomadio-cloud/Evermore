@@ -1434,11 +1434,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  // Withdrawals are open every Friday (5) and Sunday (0)
+  // Withdrawals are open every Wednesday (3), Friday (5), and Sunday (0)
   const todayDayOfWeek = new Date().getDay();
-  const isWithdrawalDay = todayDayOfWeek === 5 || todayDayOfWeek === 0;
+  const isWithdrawalDay =
+    todayDayOfWeek === 3 || todayDayOfWeek === 5 || todayDayOfWeek === 0;
   const nextWithdrawalDayLabel =
-    todayDayOfWeek === 6 ? 'Tomorrow (Sunday)' : 'Friday';
+    todayDayOfWeek === 1
+      ? 'Wednesday'
+      : todayDayOfWeek === 2
+        ? 'Tomorrow (Wednesday)'
+        : todayDayOfWeek === 4
+          ? 'Tomorrow (Friday)'
+          : todayDayOfWeek === 6
+            ? 'Tomorrow (Sunday)'
+            : 'Wednesday';
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1447,7 +1456,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
     if (!isWithdrawalDay) {
       setWithdrawError(
-        `Withdrawals are only active every Friday and Sunday. Keep earning daily — the next withdrawal window opens on ${nextWithdrawalDayLabel}.`
+        `Withdrawals are only active every Wednesday, Friday, and Sunday. Keep earning daily — the next withdrawal window opens on ${nextWithdrawalDayLabel}.`
       );
       return;
     }
@@ -1809,42 +1818,101 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div
           role="region"
           aria-label="Withdrawal schedule announcement"
-          className="evermore-marquee-wrap bg-[#facc15] border-b border-yellow-500/45 text-[#1e1b4b] overflow-hidden"
+          className={`evermore-marquee-wrap overflow-hidden ${
+            isWithdrawalDay
+              ? 'bg-gradient-to-r from-[#facc15] via-[#fef08a] to-[#f59e0b] border-b border-amber-500/60 shadow-[0_3px_14px_rgba(245,158,11,0.28)] text-[#1e1b4b]'
+              : 'bg-[#facc15] border-b border-yellow-500/45 text-[#1e1b4b]'
+          }`}
         >
           <div className="max-w-md md:max-w-3xl lg:max-w-5xl mx-auto flex items-center">
-            <div className="shrink-0 pl-3 pr-2.5 py-1.5 bg-[#facc15] z-10 flex items-center gap-1.5 border-r border-yellow-600/25">
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1e1b4b] text-[#fde047] text-[10px] font-extrabold uppercase tracking-wider">
-                <Megaphone className="w-3 h-3" />
-                <span>News</span>
-              </span>
+            <div
+              className={`shrink-0 pl-3 pr-2.5 py-2 z-10 flex items-center gap-1.5 border-r ${
+                isWithdrawalDay
+                  ? 'bg-[#facc15] border-amber-600/30'
+                  : 'bg-[#facc15] border-yellow-600/25'
+              }`}
+            >
+              {isWithdrawalDay ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-r from-[#4c1d95] to-[#7c3aed] text-[#fef08a] text-[10px] font-extrabold uppercase tracking-wider shadow-sm">
+                  <Sparkles className="w-3 h-3" />
+                  <span>Payout Live</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1e1b4b] text-[#fde047] text-[10px] font-extrabold uppercase tracking-wider">
+                  <Megaphone className="w-3 h-3" />
+                  <span>News</span>
+                </span>
+              )}
             </div>
-            <div className="flex-1 overflow-hidden py-1.5">
+            <div className="flex-1 overflow-hidden py-2">
               <div className="evermore-marquee-track text-xs font-extrabold tracking-tight text-[#1e1b4b]">
-                <span className="inline-flex items-center gap-6 pr-8 whitespace-nowrap">
-                  <span>
-                    Withdrawals are only open every Friday and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
-                  </span>
-                  <span aria-hidden="true" className="opacity-50">•</span>
-                  <span>
-                    Payout Window: Every Friday &amp; Sunday — build your balance daily so you are ready to cash out!
-                  </span>
-                  <span aria-hidden="true" className="opacity-50">•</span>
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="inline-flex items-center gap-6 pr-8 whitespace-nowrap"
-                >
-                  <span>
-                    Withdrawals are only open every Friday and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
-                  </span>
-                  <span className="opacity-50">•</span>
-                  <span>
-                    Payout Window: Every Friday &amp; Sunday — build your balance daily so you are ready to cash out!
-                  </span>
-                  <span className="opacity-50">•</span>
-                </span>
+                {isWithdrawalDay ? (
+                  <>
+                    <span className="inline-flex items-center gap-6 pr-8 whitespace-nowrap">
+                      <span>
+                        WITHDRAWALS ARE LIVE TODAY! Make your withdrawal ASAP and withdraw all your earnings straight to your bank account now!
+                      </span>
+                      <span aria-hidden="true" className="text-[#7c3aed]">★</span>
+                      <span>
+                        PAYOUT WINDOW OPEN NOW — Cash out all your EverMore earnings ASAP before today&apos;s payout window closes!
+                      </span>
+                      <span aria-hidden="true" className="text-[#7c3aed]">★</span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex items-center gap-6 pr-8 whitespace-nowrap"
+                    >
+                      <span>
+                        WITHDRAWALS ARE LIVE TODAY! Make your withdrawal ASAP and withdraw all your earnings straight to your bank account now!
+                      </span>
+                      <span className="text-[#7c3aed]">★</span>
+                      <span>
+                        PAYOUT WINDOW OPEN NOW — Cash out all your EverMore earnings ASAP before today&apos;s payout window closes!
+                      </span>
+                      <span className="text-[#7c3aed]">★</span>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-6 pr-8 whitespace-nowrap">
+                      <span>
+                        Withdrawals are only open every Wednesday, Friday, and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
+                      </span>
+                      <span aria-hidden="true" className="opacity-50">•</span>
+                      <span>
+                        Payout Window: Every Wednesday, Friday &amp; Sunday — build your balance daily so you are ready to cash out!
+                      </span>
+                      <span aria-hidden="true" className="opacity-50">•</span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex items-center gap-6 pr-8 whitespace-nowrap"
+                    >
+                      <span>
+                        Withdrawals are only open every Wednesday, Friday, and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
+                      </span>
+                      <span className="opacity-50">•</span>
+                      <span>
+                        Payout Window: Every Wednesday, Friday &amp; Sunday — build your balance daily so you are ready to cash out!
+                      </span>
+                      <span className="opacity-50">•</span>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
+            {isWithdrawalDay && (
+              <div className="shrink-0 pl-2 pr-3 py-1.5 bg-[#f59e0b]/95 z-10 border-l border-amber-600/30">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('withdraw')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1e1b4b] hover:bg-[#312e81] text-[#fef08a] text-[10px] font-extrabold uppercase tracking-wide shadow-sm cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <span>Withdraw</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2427,14 +2495,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </button>
             </div>
 
-            {/* Friday & Sunday Withdrawal Schedule Status */}
+            {/* Wednesday, Friday & Sunday Withdrawal Schedule Status */}
             {isWithdrawalDay ? (
               <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 p-3.5 flex items-start gap-2.5 text-xs text-emerald-900 dark:text-emerald-100">
                 <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-extrabold">Withdrawals Are Open Today</p>
+                  <p className="font-extrabold">Withdrawals Are Live Today — Cash Out ASAP</p>
                   <p className="text-[11px] text-emerald-800 dark:text-emerald-200/90 mt-0.5">
-                    Today is an active payout day (Friday &amp; Sunday schedule). Enter your bank details and valid Ecoin code below to withdraw.
+                    Today is an active payout day (Wednesday, Friday &amp; Sunday schedule). Enter your bank details and valid Ecoin code below to withdraw all your earnings now.
                   </p>
                 </div>
               </div>
@@ -2444,7 +2512,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <Calendar className="w-4 h-4 text-yellow-700 dark:text-yellow-300 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-extrabold">
-                      Withdrawals Open Every Friday &amp; Sunday
+                      Withdrawals Open Every Wednesday, Friday &amp; Sunday
                     </p>
                     <p className="text-[11px] text-[#713f12] dark:text-yellow-200/90 mt-0.5 leading-relaxed">
                       Withdrawals are currently closed today. Keep earning daily — your next withdrawal window opens on{' '}
@@ -2611,7 +2679,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     : 'bg-slate-200 dark:bg-[#261147] text-slate-500 dark:text-[#a78bfa] cursor-not-allowed'
                 }`}
               >
-                {isWithdrawalDay ? 'Withdraw Now' : 'Withdrawals Open Friday & Sunday'}
+                {isWithdrawalDay ? 'Withdraw Now' : 'Withdrawals Open Wed, Fri & Sun'}
               </button>
             </form>
           </section>
