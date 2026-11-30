@@ -43,6 +43,15 @@
   }
 }
 
+@keyframes evermoreMarquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
 .cta-glow {
   animation: pulseGlow 3.2s ease-in-out infinite;
 }
@@ -51,9 +60,20 @@
   animation: cardSheen 6.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+.evermore-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: evermoreMarquee 26s linear infinite;
+}
+
+.evermore-marquee-wrap:hover .evermore-marquee-track {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cta-glow,
-  .balance-card-sheen {
+  .balance-card-sheen,
+  .evermore-marquee-track {
     animation: none;
   }
 }

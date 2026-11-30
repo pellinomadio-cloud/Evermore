@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   Bell,
   Building2,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -26,7 +27,9 @@ import {
   Home,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
+  Megaphone,
   MessageCircle,
   MoreHorizontal,
   PlayCircle,
@@ -34,6 +37,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   TrendingUp,
   Upload,
   User,
@@ -301,6 +305,48 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   });
   const [isClaimingMining, setIsClaimingMining] = useState(false);
+
+  // Gold VIP AI Training State (2-minute automated training session)
+  const AI_TRAINING_REWARD = 8500;
+  const AI_TRAINING_DURATION_SECS = 120;
+  const aiTrainingSessionKey = `evermore_ai_training_active_${user.uid}`;
+  const aiTrainingClaimedKey = `evermore_ai_training_claimed_${user.uid}_${getLocalDateKey()}`;
+  const [activeAiTraining, setActiveAiTraining] = useState<{
+    startedAt: number;
+    endsAt: number;
+    durationSeconds: number;
+    reward: number;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(`evermore_ai_training_active_${user.uid}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        startedAt: number;
+        endsAt: number;
+        durationSeconds: number;
+        reward: number;
+      };
+      if (parsed && typeof parsed.endsAt === 'number') return parsed;
+      return null;
+    } catch {
+      return null;
+    }
+  });
+  const [aiTrainingNow, setAiTrainingNow] = useState<number>(() => Date.now());
+  const [aiTrainingClaimedToday, setAiTrainingClaimedToday] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        window.localStorage.getItem(
+          `evermore_ai_training_claimed_${user.uid}_${getLocalDateKey()}`
+        ) === 'true'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [isClaimingAiTraining, setIsClaimingAiTraining] = useState(false);
 
   // Withdraw Page Form State (Account Number -> Select Bank -> Account Name -> Ecoin Code)
   const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
@@ -840,6 +886,126 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  // Live ticker for Gold VIP AI Training session
+  useEffect(() => {
+    if (!activeAiTraining) return;
+    setAiTrainingNow(Date.now());
+    const interval = setInterval(() => {
+      setAiTrainingNow(Date.now());
+    }, 500);
+    return () => clearInterval(interval);
+  }, [activeAiTraining]);
+
+  const aiTrainingRemainingMs = activeAiTraining
+    ? Math.max(0, activeAiTraining.endsAt - aiTrainingNow)
+    : 0;
+  const aiTrainingRemainingSecs = Math.ceil(aiTrainingRemainingMs / 1000);
+  const aiTrainingTotalMs = activeAiTraining
+    ? activeAiTraining.durationSeconds * 1000
+    : AI_TRAINING_DURATION_SECS * 1000;
+  const aiTrainingElapsedMs = activeAiTraining
+    ? Math.min(aiTrainingTotalMs, Math.max(0, aiTrainingNow - activeAiTraining.startedAt))
+    : 0;
+  const aiTrainingProgress = activeAiTraining ? aiTrainingElapsedMs / aiTrainingTotalMs : 0;
+  const isAiTrainingComplete = Boolean(activeAiTraining && aiTrainingRemainingMs <= 0);
+  const liveAiTrainingReward = activeAiTraining
+    ? isAiTrainingComplete
+      ? activeAiTraining.reward
+      : Math.floor(activeAiTraining.reward * aiTrainingProgress)
+    : 0;
+
+  const handleStartAiTraining = () => {
+    if (accountTier !== 'Gold VIP') {
+      showToast(
+        'AI Training requires the Gold VIP tier. Upgrade to Gold VIP to start AI Training.'
+      );
+      navigateTo('upgrade');
+      return;
+    }
+    if (activeAiTraining) {
+      showToast('Your AI Training session is already in progress.');
+      return;
+    }
+    if (aiTrainingClaimedToday) {
+      showToast("You've already completed today's AI Training session. Come back tomorrow!");
+      return;
+    }
+    const now = Date.now();
+    const session = {
+      startedAt: now,
+      endsAt: now + AI_TRAINING_DURATION_SECS * 1000,
+      durationSeconds: AI_TRAINING_DURATION_SECS,
+      reward: AI_TRAINING_REWARD,
+    };
+    setActiveAiTraining(session);
+    setAiTrainingNow(now);
+    try {
+      window.localStorage.setItem(aiTrainingSessionKey, JSON.stringify(session));
+    } catch {
+      // ignore storage errors
+    }
+    showToast('AI Training started! Complete the 2-minute training cycle to claim ₦8,500.');
+  };
+
+  const handleClaimAiTrainingReward = async () => {
+    if (accountTier !== 'Gold VIP') {
+      showToast('AI Training requires the Gold VIP tier.');
+      navigateTo('upgrade');
+      return;
+    }
+    if (!activeAiTraining || !isAiTrainingComplete || isClaimingAiTraining) return;
+
+    const reward = activeAiTraining.reward;
+    const nextBalance = balance + reward;
+    const nextEarned = earnedTotal + reward;
+    const entry = createTransactionEntry('Gold VIP AI Training Reward', reward, 'credit');
+    const nextTransactions = [entry, ...transactions].slice(0, 50);
+
+    setIsClaimingAiTraining(true);
+    try {
+      await updateUserWallet(
+        user.uid,
+        {
+          balance: nextBalance,
+          earnedTotal: nextEarned,
+          transactions: nextTransactions,
+        },
+        walletFallbackProfile
+      );
+
+      setBalance(nextBalance);
+      setEarnedTotal(nextEarned);
+      setTransactions(nextTransactions);
+      persistLocalWalletSnapshot({
+        balance: nextBalance,
+        earnedTotal: nextEarned,
+        transactions: nextTransactions,
+      });
+
+      setAiTrainingClaimedToday(true);
+      setActiveAiTraining(null);
+      try {
+        window.localStorage.removeItem(aiTrainingSessionKey);
+        window.localStorage.setItem(aiTrainingClaimedKey, 'true');
+      } catch {
+        // ignore storage errors
+      }
+
+      setBalanceDelta(reward);
+      setTimeout(() => setBalanceDelta(null), 2200);
+      showToast(`+₦${reward.toLocaleString('en-NG')} Gold VIP AI Training reward added!`);
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : '';
+      if (errText.toLowerCase().includes('permission')) {
+        showToast('Save blocked by Firebase Rules. Please publish firestore.rules in Firebase Console.');
+      } else {
+        showToast('Could not save AI Training reward. Please try again.');
+      }
+    } finally {
+      setIsClaimingAiTraining(false);
+    }
+  };
+
   // Watch to Earn countdown timer
   useEffect(() => {
     if (!activeWatchVideo) return;
@@ -1084,10 +1250,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  // Withdrawals are open every Friday (5) and Sunday (0)
+  const todayDayOfWeek = new Date().getDay();
+  const isWithdrawalDay = todayDayOfWeek === 5 || todayDayOfWeek === 0;
+  const nextWithdrawalDayLabel =
+    todayDayOfWeek === 6 ? 'Tomorrow (Sunday)' : 'Friday';
+
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawError('');
     setWithdrawSuccess('');
+
+    if (!isWithdrawalDay) {
+      setWithdrawError(
+        `Withdrawals are only active every Friday and Sunday. Keep earning daily — the next withdrawal window opens on ${nextWithdrawalDayLabel}.`
+      );
+      return;
+    }
 
     const cleanAcctNo = withdrawAccountNumber.replace(/\D/g, '');
     if (cleanAcctNo.length !== 10) {
@@ -1408,6 +1587,51 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Moving Yellow News Ticker on Dashboard Home */}
+      {subPage === 'home' && (
+        <div
+          role="region"
+          aria-label="Withdrawal schedule announcement"
+          className="evermore-marquee-wrap bg-[#facc15] border-b border-yellow-500/45 text-[#1e1b4b] overflow-hidden"
+        >
+          <div className="max-w-md md:max-w-3xl lg:max-w-5xl mx-auto flex items-center">
+            <div className="shrink-0 pl-3 pr-2.5 py-1.5 bg-[#facc15] z-10 flex items-center gap-1.5 border-r border-yellow-600/25">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1e1b4b] text-[#fde047] text-[10px] font-extrabold uppercase tracking-wider">
+                <Megaphone className="w-3 h-3" />
+                <span>News</span>
+              </span>
+            </div>
+            <div className="flex-1 overflow-hidden py-1.5">
+              <div className="evermore-marquee-track text-xs font-extrabold tracking-tight text-[#1e1b4b]">
+                <span className="inline-flex items-center gap-6 pr-8 whitespace-nowrap">
+                  <span>
+                    Withdrawals are only open every Friday and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
+                  </span>
+                  <span aria-hidden="true" className="opacity-50">•</span>
+                  <span>
+                    Payout Window: Every Friday &amp; Sunday — build your balance daily so you are ready to cash out!
+                  </span>
+                  <span aria-hidden="true" className="opacity-50">•</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="inline-flex items-center gap-6 pr-8 whitespace-nowrap"
+                >
+                  <span>
+                    Withdrawals are only open every Friday and Sunday — keep earning daily with Daily Claim, EverEarn Mining, Referrals &amp; Gold VIP AI Training!
+                  </span>
+                  <span className="opacity-50">•</span>
+                  <span>
+                    Payout Window: Every Friday &amp; Sunday — build your balance daily so you are ready to cash out!
+                  </span>
+                  <span className="opacity-50">•</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <main
@@ -1987,19 +2211,57 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </button>
             </div>
 
+            {/* Friday & Sunday Withdrawal Schedule Status */}
+            {isWithdrawalDay ? (
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 p-3.5 flex items-start gap-2.5 text-xs text-emerald-900 dark:text-emerald-100">
+                <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">Withdrawals Are Open Today</p>
+                  <p className="text-[11px] text-emerald-800 dark:text-emerald-200/90 mt-0.5">
+                    Today is an active payout day (Friday &amp; Sunday schedule). Enter your bank details and valid Ecoin code below to withdraw.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-[#fef9c3] dark:bg-yellow-950/40 border border-yellow-400/70 dark:border-yellow-700/60 p-3.5 space-y-2.5 text-xs text-[#422006] dark:text-yellow-100">
+                <div className="flex items-start gap-2.5">
+                  <Calendar className="w-4 h-4 text-yellow-700 dark:text-yellow-300 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-extrabold">
+                      Withdrawals Open Every Friday &amp; Sunday
+                    </p>
+                    <p className="text-[11px] text-[#713f12] dark:text-yellow-200/90 mt-0.5 leading-relaxed">
+                      Withdrawals are currently closed today. Keep earning daily — your next withdrawal window opens on{' '}
+                      <strong>{nextWithdrawalDayLabel}</strong>.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('earn')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1e1b4b] hover:bg-[#312e81] text-[#fde047] text-[11px] font-extrabold cursor-pointer transition-colors"
+                >
+                  <span>Keep Earning Daily</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {withdrawError && (
               <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 p-3.5 text-xs text-red-700 dark:text-red-300 space-y-2">
                 <div className="flex items-start gap-2 font-semibold">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
                   <span>{withdrawError}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('ecoin')}
-                  className="inline-block font-bold text-[#7c3aed] dark:text-[#c084fc] underline cursor-pointer"
-                >
-                  Click here to Purchase an Ecoin Code
-                </button>
+                {withdrawError.toLowerCase().includes('ecoin') && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('ecoin')}
+                    className="inline-block font-bold text-[#7c3aed] dark:text-[#c084fc] underline cursor-pointer"
+                  >
+                    Click here to Purchase an Ecoin Code
+                  </button>
+                )}
               </div>
             )}
 
@@ -2126,9 +2388,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] transition-all cursor-pointer mt-2"
+                disabled={!isWithdrawalDay}
+                className={`w-full py-3 rounded-full font-bold text-xs sm:text-sm transition-all mt-2 ${
+                  isWithdrawalDay
+                    ? 'bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] text-white shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer'
+                    : 'bg-slate-200 dark:bg-[#261147] text-slate-500 dark:text-[#a78bfa] cursor-not-allowed'
+                }`}
               >
-                Withdraw Now
+                {isWithdrawalDay ? 'Withdraw Now' : 'Withdrawals Open Friday & Sunday'}
               </button>
             </form>
           </section>
@@ -2615,7 +2882,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {
                   tier: 'Gold VIP' as const,
                   title: 'Gold VIP Tier',
-                  perk: 'Unlimited earning past ₦600,800, unlocks Watch to Earn & priority Ecoin payouts',
+                  perk: 'Unlocks AI Training (+₦8,500), Watch to Earn, unlimited earning past ₦600,800 & priority Ecoin payouts',
                   fee: 50000,
                 },
               ].map((plan) => {
@@ -3232,6 +3499,149 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </>
             )}
+
+            {/* Gold VIP Exclusive AI Training Card */}
+            <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#f59e0b] to-[#d97706] text-white flex items-center justify-center shrink-0 shadow-[0_6px_16px_rgba(245,158,11,0.3)]">
+                    <Sparkles className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                        AI Model Training
+                      </h3>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
+                        <Crown className="w-3 h-3" />
+                        <span>Gold VIP Tier</span>
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-0.5 leading-relaxed">
+                      Run a 2-minute automated EverMore AI training session and earn{' '}
+                      <strong className="text-[#7c3aed] dark:text-[#c084fc]">
+                        +₦{AI_TRAINING_REWARD.toLocaleString('en-NG')}
+                      </strong>{' '}
+                      daily directly to your wallet.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {accountTier !== 'Gold VIP' ? (
+                <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200/80 dark:border-[#331860] p-3.5 space-y-3">
+                  <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-[#c4b5fd]">
+                    <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      Your current account tier is <strong>{accountTier}</strong>. Upgrade to the{' '}
+                      <strong className="text-[#1e1b4b] dark:text-white">Gold VIP Tier</strong> to unlock and start AI Training.
+                    </span>
+                  </div>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.97 }}
+                    onClick={handleStartAiTraining}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#6d28d9] hover:from-[#6d28d9] hover:to-[#5b21b6] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4 text-amber-300" />
+                    <span>Start AI Training (Gold VIP Required)</span>
+                  </motion.button>
+                </div>
+              ) : activeAiTraining ? (
+                <div className="rounded-2xl bg-gradient-to-br from-[#1e1b4b] to-[#4c1d95] p-4 text-white space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-semibold text-amber-300">
+                        {isAiTrainingComplete ? 'AI Training Complete' : 'AI Training Running'}
+                      </p>
+                      <p className="text-xs sm:text-sm font-extrabold text-white mt-0.5">
+                        EverMore Neural Node · Gold VIP
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10.5px] text-purple-200">
+                        {isAiTrainingComplete ? 'Ready' : 'Remaining'}
+                      </p>
+                      <p className="font-mono-num text-base font-extrabold text-white">
+                        {formatCountdownMMSS(aiTrainingRemainingSecs)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between text-xs">
+                      <span className="text-purple-200">Training Reward</span>
+                      <span className="font-mono-num text-lg font-extrabold text-amber-300">
+                        ₦{liveAiTrainingReward.toLocaleString('en-NG')} / ₦{activeAiTraining.reward.toLocaleString('en-NG')}
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-white/15 overflow-hidden">
+                      <motion.div
+                        animate={{ width: `${Math.round(aiTrainingProgress * 100)}%` }}
+                        transition={{ duration: 0.4, ease: 'easeOut' }}
+                        className="h-full rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-purple-300"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-purple-200">
+                      <span>{Math.round(aiTrainingProgress * 100)}% trained</span>
+                      <span>2-minute cycle</span>
+                    </div>
+                  </div>
+
+                  {isAiTrainingComplete ? (
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      disabled={isClaimingAiTraining}
+                      onClick={handleClaimAiTrainingReward}
+                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-amber-300 hover:bg-amber-200 text-[#1e1b4b] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
+                    >
+                      {isClaimingAiTraining ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isClaimingAiTraining
+                          ? 'Crediting Reward...'
+                          : `Claim ₦${activeAiTraining.reward.toLocaleString('en-NG')} AI Training Reward`}
+                      </span>
+                    </motion.button>
+                  ) : (
+                    <div className="flex items-center justify-center gap-2 py-1 text-xs font-semibold text-purple-100">
+                      <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                      <span>Training AI model weights... please wait</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: aiTrainingClaimedToday ? 1 : 1.01 }}
+                  whileTap={{ scale: aiTrainingClaimedToday ? 1 : 0.97 }}
+                  disabled={aiTrainingClaimedToday}
+                  onClick={handleStartAiTraining}
+                  className={`w-full min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors ${
+                    aiTrainingClaimedToday
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 cursor-default'
+                      : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white shadow-sm cursor-pointer'
+                  }`}
+                >
+                  {aiTrainingClaimedToday ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>AI Training Completed Today</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>Start AI Training (+₦{AI_TRAINING_REWARD.toLocaleString('en-NG')})</span>
+                    </>
+                  )}
+                </motion.button>
+              )}
+            </div>
           </section>
         )}
 
