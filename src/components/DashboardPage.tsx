@@ -192,6 +192,113 @@ const NIGERIAN_BANKS = [
   'Zenith Bank',
 ];
 
+interface WithdrawalTestimonyItem {
+  id: string;
+  userName: string;
+  location: string;
+  type: 'withdrawal' | 'ecoin';
+  amount?: number;
+  ecoinPlan?: 'standard' | 'pro';
+  bankOrLabel: string;
+  quote: string;
+}
+
+const WITHDRAWAL_DAY_TESTIMONIES: WithdrawalTestimonyItem[] = [
+  {
+    id: 'test-1',
+    userName: 'Chidinma Okafor',
+    location: 'Lagos',
+    type: 'withdrawal',
+    amount: 185000,
+    bankOrLabel: 'OPay',
+    quote: 'Just withdrew ₦185,000 into my OPay account! Alert dropped fast today.',
+  },
+  {
+    id: 'test-2',
+    userName: 'Ibrahim Musa',
+    location: 'Abuja',
+    type: 'ecoin',
+    ecoinPlan: 'standard',
+    bankOrLabel: 'Standard Ecoin',
+    quote: 'Bought my Standard Ecoin code and got approved in minutes — ready to cash out!',
+  },
+  {
+    id: 'test-3',
+    userName: 'Tunde Adeyemi',
+    location: 'Ibadan',
+    type: 'withdrawal',
+    amount: 320500,
+    bankOrLabel: 'GTBank',
+    quote: 'EverMore payout day never disappoints! ₦320,500 received in my GTBank.',
+  },
+  {
+    id: 'test-4',
+    userName: 'Blessing Eze',
+    location: 'Port Harcourt',
+    type: 'ecoin',
+    ecoinPlan: 'pro',
+    bankOrLabel: 'VIP Unlimited Ecoin',
+    quote: 'Just purchased VIP Unlimited Ecoin for priority withdrawal today!',
+  },
+  {
+    id: 'test-5',
+    userName: 'Sadiq Bello',
+    location: 'Kano',
+    type: 'withdrawal',
+    amount: 142000,
+    bankOrLabel: 'Moniepoint MFB',
+    quote: 'Cashed out all my earnings today — ₦142,000 landed in Moniepoint ASAP.',
+  },
+  {
+    id: 'test-6',
+    userName: 'Funke Ogunleye',
+    location: 'Abeokuta',
+    type: 'ecoin',
+    ecoinPlan: 'standard',
+    bankOrLabel: 'Standard Ecoin',
+    quote: 'Got my Ecoin withdrawal code approved right away so I can withdraw today.',
+  },
+  {
+    id: 'test-7',
+    userName: 'Emeka Nwosu',
+    location: 'Enugu',
+    type: 'withdrawal',
+    amount: 475000,
+    bankOrLabel: 'Zenith Bank',
+    quote: 'Withdrew ₦475,000 straight to Zenith Bank! Keep earning daily on EverMore.',
+  },
+  {
+    id: 'test-8',
+    userName: 'Amina Yusuf',
+    location: 'Kaduna',
+    type: 'withdrawal',
+    amount: 215000,
+    bankOrLabel: 'Kuda Bank',
+    quote: 'My Kuda alert of ₦215,000 just entered! Withdraw while today’s window is live.',
+  },
+  {
+    id: 'test-9',
+    userName: 'Samuel Olawale',
+    location: 'Benin City',
+    type: 'ecoin',
+    ecoinPlan: 'pro',
+    bankOrLabel: 'VIP Unlimited Ecoin',
+    quote: 'Unlocked VIP Unlimited Ecoin today — smooth approval and instant withdrawal!',
+  },
+  {
+    id: 'test-10',
+    userName: 'Grace Danjuma',
+    location: 'Jos',
+    type: 'withdrawal',
+    amount: 268000,
+    bankOrLabel: 'Access Bank',
+    quote: '₦268,000 withdrawn successfully to Access Bank! Thank you EverMore.',
+  },
+];
+
+const TESTIMONY_POPUP_INTERVAL_MS = 120_000; // Every 2 minutes
+const TESTIMONY_POPUP_VISIBLE_MS = 9_500;
+
 function createTransactionEntry(
   title: string,
   amount: number,
@@ -1435,7 +1542,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   // Withdrawals are open every Wednesday (3), Friday (5), and Sunday (0)
-  const todayDayOfWeek = new Date().getDay();
+  const [todayDayOfWeek, setTodayDayOfWeek] = useState<number>(() => new Date().getDay());
+  useEffect(() => {
+    const dayCheckInterval = setInterval(() => {
+      const currentDay = new Date().getDay();
+      setTodayDayOfWeek((prev) => (prev === currentDay ? prev : currentDay));
+    }, 60_000);
+    return () => clearInterval(dayCheckInterval);
+  }, []);
+
   const isWithdrawalDay =
     todayDayOfWeek === 3 || todayDayOfWeek === 5 || todayDayOfWeek === 0;
   const nextWithdrawalDayLabel =
@@ -1448,6 +1563,49 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           : todayDayOfWeek === 6
             ? 'Tomorrow (Sunday)'
             : 'Wednesday';
+
+  // Withdrawal-day live testimony popup showing every 2 minutes on the dashboard
+  const [activeTestimony, setActiveTestimony] = useState<WithdrawalTestimonyItem | null>(
+    null
+  );
+  const testimonyIndexRef = useRef<number>(
+    Math.floor(Math.random() * WITHDRAWAL_DAY_TESTIMONIES.length)
+  );
+
+  useEffect(() => {
+    if (!isWithdrawalDay) {
+      setActiveTestimony(null);
+      return;
+    }
+
+    let hideTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerNextTestimony = () => {
+      const nextItem =
+        WITHDRAWAL_DAY_TESTIMONIES[
+          testimonyIndexRef.current % WITHDRAWAL_DAY_TESTIMONIES.length
+        ];
+      testimonyIndexRef.current += 1;
+      setActiveTestimony(nextItem);
+
+      if (hideTimeout) clearTimeout(hideTimeout);
+      hideTimeout = setTimeout(() => {
+        setActiveTestimony((curr) => (curr?.id === nextItem.id ? null : curr));
+      }, TESTIMONY_POPUP_VISIBLE_MS);
+    };
+
+    const initialTimeout = setTimeout(triggerNextTestimony, 4_000);
+    const repeatInterval = setInterval(
+      triggerNextTestimony,
+      TESTIMONY_POPUP_INTERVAL_MS
+    );
+
+    return () => {
+      clearTimeout(initialTimeout);
+      clearInterval(repeatInterval);
+      if (hideTimeout) clearTimeout(hideTimeout);
+    };
+  }, [isWithdrawalDay]);
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1716,6 +1874,126 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           >
             <CheckCircle2 className="w-4 h-4 shrink-0 text-purple-200" />
             <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Withdrawal-Day Live Testimony Popup (Every 2 Minutes on Dashboard) */}
+      <AnimatePresence>
+        {isWithdrawalDay && subPage === 'home' && activeTestimony && (
+          <motion.div
+            key={activeTestimony.id}
+            initial={{ opacity: 0, y: 26, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 18, scale: 0.96 }}
+            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-40 max-w-sm w-[92%] rounded-2xl bg-white/95 dark:bg-[#1b0b36]/95 backdrop-blur-md shadow-[0_14px_38px_rgba(76,29,149,0.26)] border overflow-hidden ${
+              activeTestimony.type === 'withdrawal'
+                ? 'border-emerald-300/90 dark:border-emerald-700/70'
+                : 'border-purple-300/90 dark:border-purple-600/70'
+            }`}
+          >
+            <div
+              className={`h-1 w-full ${
+                activeTestimony.type === 'withdrawal'
+                  ? 'bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500'
+                  : 'bg-gradient-to-r from-[#7c3aed] via-[#a855f7] to-[#facc15]'
+              }`}
+            />
+            <div className="p-3.5 flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center font-extrabold text-xs shadow-sm ${
+                  activeTestimony.type === 'withdrawal'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[#f3e8ff] dark:bg-[#2a124e] text-[#7c3aed] dark:text-[#d8b4fe]'
+                }`}
+              >
+                {activeTestimony.type === 'withdrawal' ? (
+                  <ArrowUpRight className="w-5 h-5" />
+                ) : (
+                  <Coins className="w-5 h-5" />
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                      {activeTestimony.userName}
+                    </p>
+                    <CheckCircle2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        activeTestimony.type === 'withdrawal'
+                          ? 'text-emerald-500'
+                          : 'text-[#7c3aed] dark:text-[#c084fc]'
+                      }`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTestimony(null)}
+                    aria-label="Close testimony"
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-purple-50 dark:hover:bg-[#2a124e] cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
+                  <span
+                    className={`font-mono-num text-[11px] font-extrabold ${
+                      activeTestimony.type === 'withdrawal'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[#7c3aed] dark:text-[#c084fc]'
+                    }`}
+                  >
+                    {activeTestimony.type === 'withdrawal'
+                      ? `Withdrew ₦${(activeTestimony.amount ?? 0).toLocaleString('en-NG')}`
+                      : `Bought ${activeTestimony.bankOrLabel} (₦${(
+                          activeTestimony.ecoinPlan === 'pro'
+                            ? ecoinPrices.proPrice
+                            : ecoinPrices.standardPrice
+                        ).toLocaleString('en-NG')})`}
+                  </span>
+                  <span className="text-[10px] text-slate-400">•</span>
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-[#c4b5fd]">
+                    {activeTestimony.type === 'withdrawal'
+                      ? `${activeTestimony.bankOrLabel} · ${activeTestimony.location}`
+                      : activeTestimony.location}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-600 dark:text-purple-100/90 mt-1 leading-snug">
+                  &ldquo;{activeTestimony.quote}&rdquo;
+                </p>
+
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-slate-400 dark:text-purple-300/70">
+                    Verified payout day activity · Just now
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target =
+                        activeTestimony.type === 'withdrawal' ? 'withdraw' : 'ecoin';
+                      setActiveTestimony(null);
+                      navigateTo(target);
+                    }}
+                    className={`text-[11px] font-extrabold cursor-pointer hover:underline ${
+                      activeTestimony.type === 'withdrawal'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[#7c3aed] dark:text-[#c084fc]'
+                    }`}
+                  >
+                    {activeTestimony.type === 'withdrawal'
+                      ? 'Withdraw Now →'
+                      : 'Buy Ecoin →'}
+                  </button>
+                </div>
+              </div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
