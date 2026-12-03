@@ -1531,7 +1531,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const handleAccessKeySubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (accessKeyInput.trim() === 'MACELL999') {
+    if (accessKeyInput.trim() === 'MIKE999') {
       setShowKeyPrompt(false);
       setAccessKeyInput('');
       setAccessKeyError('');
