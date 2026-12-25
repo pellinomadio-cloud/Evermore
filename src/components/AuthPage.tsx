@@ -1,14 +1,19 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Gift, Loader2, Lock, Mail, User } from 'lucide-react';
 import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  updateProfile,
-} from 'firebase/auth';
-import { auth } from '../firebase';
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Gift,
+  Loader2,
+  Lock,
+  Mail,
+  User,
+} from 'lucide-react';
+import { supabase } from '../supabase';
 import {
   applyReferralReward,
-  deriveFirebaseAuthPassword,
+  deriveAuthPassword,
   ensureUserWallet,
   setRegistrationState,
 } from '../utils/evermoreStore';
@@ -30,28 +35,40 @@ interface AuthPageProps {
   onSuccess: (user: UserAccount) => void;
 }
 
-function mapFirebaseAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/email-already-in-use') {
+function mapSupabaseAuthError(err: unknown): string {
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : '';
+  const msg = rawMessage.toLowerCase();
+
+  if (msg.includes('user already registered') || msg.includes('already been registered')) {
     return 'An account with this email already exists. Please login instead.';
   }
-  if (
-    code === 'auth/invalid-credential' ||
-    code === 'auth/wrong-password' ||
-    code === 'auth/user-not-found'
-  ) {
+  if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
     return 'Invalid email or 4-digit password. Please check and try again.';
   }
-  if (code === 'auth/operation-not-allowed') {
-    return 'Email/Password sign-in is not enabled yet in your Firebase Console (Authentication → Sign-in method).';
+  if (msg.includes('email not confirmed')) {
+    return 'Please confirm your email address using the link sent to your inbox before logging in.';
   }
-  if (code === 'auth/network-request-failed') {
+  if (msg.includes('email logins are disabled') || msg.includes('signups not allowed')) {
+    return 'Email/Password sign-in is disabled in your Supabase Auth settings.';
+  }
+  if (msg.includes('rate limit') || msg.includes('too many requests')) {
+    return 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (msg.includes('failed to fetch') || msg.includes('network')) {
     return 'Network error. Please check your internet connection.';
   }
-  if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
-    return 'Firestore permissions are not configured yet. Please publish firestore.rules in your Firebase Console.';
+  if (msg.includes('relation "public.profiles" does not exist') || msg.includes('could not find the table')) {
+    return 'Database tables are not set up yet. Please run the EverMore SQL script in your Supabase SQL Editor.';
   }
-  return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  if (msg.includes('row-level security') || msg.includes('permission denied')) {
+    return 'Database permissions need setup. Please run the EverMore RLS SQL policies in your Supabase SQL Editor.';
+  }
+  return rawMessage || 'Authentication failed. Please try again.';
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
@@ -68,18 +85,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [referralCode, setReferralCode] = useState(initialReferralCode);
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
     setPin(digitsOnly);
     if (error) setError('');
+    if (infoMessage) setInfoMessage('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setError('');
+    setInfoMessage('');
 
     const trimmedName = name.trim();
     const trimmedEmail = email.trim().toLowerCase();
@@ -101,15 +121,45 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setIsSubmitting(true);
       setRegistrationState(true, trimmedName);
       try {
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          trimmedEmail,
-          deriveFirebaseAuthPassword(pin)
-        );
-        await updateProfile(cred.user, { displayName: trimmedName });
-        const wallet = await ensureUserWallet(cred.user.uid, trimmedName, trimmedEmail);
-        if (referralCode.trim()) {
-          await applyReferralReward(cred.user.uid, trimmedName, referralCode);
+        const cleanRefCode = referralCode.trim().toUpperCase();
+        const { data, error: signUpErr } = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password: deriveAuthPassword(pin),
+          options: {
+            data: {
+              full_name: trimmedName,
+              pending_referral_code: cleanRefCode || null,
+            },
+          },
+        });
+
+        if (signUpErr) {
+          throw signUpErr;
+        }
+
+        const supaUser = data.user;
+        if (!supaUser) {
+          throw new Error('Could not create your account. Please try again.');
+        }
+
+        // Supabase returns empty identities array if the email already exists with confirmation enabled
+        if (Array.isArray(supaUser.identities) && supaUser.identities.length === 0) {
+          setError('An account with this email already exists. Please login instead.');
+          return;
+        }
+
+        // If Email Confirmation is enabled on the Supabase project, no active session is returned yet
+        if (!data.session) {
+          setInfoMessage(
+            'Account created! Please check your email inbox to confirm your account, then log in.'
+          );
+          setMode('login');
+          return;
+        }
+
+        const wallet = await ensureUserWallet(supaUser.id, trimmedName, trimmedEmail);
+        if (cleanRefCode) {
+          await applyReferralReward(supaUser.id, trimmedName, cleanRefCode);
         }
         setRegistrationState(false);
         onSuccess({
@@ -121,7 +171,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         });
       } catch (err) {
         setRegistrationState(false);
-        setError(mapFirebaseAuthError(err));
+        setError(mapSupabaseAuthError(err));
       } finally {
         setRegistrationState(false);
         setIsSubmitting(false);
@@ -138,16 +188,39 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
       setIsSubmitting(true);
       try {
-        const cred = await signInWithEmailAndPassword(
-          auth,
-          trimmedEmail,
-          deriveFirebaseAuthPassword(pin)
-        );
+        const { data, error: signInErr } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password: deriveAuthPassword(pin),
+        });
+
+        if (signInErr) {
+          throw signInErr;
+        }
+
+        const supaUser = data.user;
+        if (!supaUser) {
+          throw new Error('Login failed. Please try again.');
+        }
+
+        const metaName =
+          typeof supaUser.user_metadata?.full_name === 'string'
+            ? supaUser.user_metadata.full_name
+            : '';
+
         const wallet = await ensureUserWallet(
-          cred.user.uid,
-          cred.user.displayName || trimmedEmail.split('@')[0],
+          supaUser.id,
+          metaName || trimmedEmail.split('@')[0],
           trimmedEmail
         );
+
+        const pendingRef =
+          typeof supaUser.user_metadata?.pending_referral_code === 'string'
+            ? supaUser.user_metadata.pending_referral_code
+            : '';
+        if (pendingRef && !wallet.referredBy) {
+          await applyReferralReward(supaUser.id, wallet.name, pendingRef);
+        }
+
         onSuccess({
           uid: wallet.uid,
           name: wallet.name,
@@ -156,7 +229,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           createdAt: wallet.createdAt,
         });
       } catch (err) {
-        setError(mapFirebaseAuthError(err));
+        setError(mapSupabaseAuthError(err));
       } finally {
         setIsSubmitting(false);
       }
@@ -191,6 +264,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 : 'Sign in with your email and 4-digit password.'}
             </p>
           </div>
+
+          {infoMessage && (
+            <div
+              role="status"
+              className="mb-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-start gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
 
           {error && (
             <div
@@ -353,6 +436,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   onClick={() => {
                     setMode('login');
                     setError('');
+                    setInfoMessage('');
                   }}
                   className="font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
                 >
@@ -367,6 +451,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   onClick={() => {
                     setMode('register');
                     setError('');
+                    setInfoMessage('');
                   }}
                   className="font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
                 >

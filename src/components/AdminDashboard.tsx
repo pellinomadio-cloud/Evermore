@@ -19,6 +19,7 @@ import { GpayLogo } from './GpayLogo';
 import {
   approveEcoinSubmission,
   approveUpgradeSubmission,
+  checkIsCurrentUserAdmin,
   CommunityLinks,
   CompanyBankDetails,
   declineEcoinSubmission,
@@ -82,8 +83,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     'payments' | 'saved' | 'support' | 'bank' | 'groups' | 'users'
   >('payments');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [adminAccessState, setAdminAccessState] = useState<{
+    checked: boolean;
+    isAdmin: boolean;
+    email: string | null;
+  }>({ checked: false, isAdmin: true, email: null });
 
   useEffect(() => {
+    void checkIsCurrentUserAdmin().then((res) => {
+      setAdminAccessState({ checked: true, isAdmin: res.isAdmin, email: res.email });
+    });
     const unsubBank = subscribeCompanyBankDetails((details) => {
       setBankDetails(details);
     });
@@ -142,9 +151,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
       setCommunityLinks(links);
       setUserSummary(summary);
-      showNotice('Synced with Firebase.');
+      showNotice('Synced with Supabase.');
     } catch {
-      showNotice('Sync check failed.');
+      showNotice('Sync check failed. Confirm your Supabase RLS policies and admin role.');
     }
   };
 
@@ -164,9 +173,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         accountNumber: bankDetails.accountNumber.trim(),
         accountName: bankDetails.accountName.trim(),
       });
-      showNotice('Company bank account details saved to Firebase.');
+      showNotice('Company bank account details saved to Supabase.');
     } catch {
-      showNotice('Failed to save bank details. Check Firestore rules.');
+      showNotice('Failed to save bank details. Check Supabase RLS policies and admin role.');
     } finally {
       setBusyId(null);
     }
@@ -180,9 +189,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         telegramUrl: communityLinks.telegramUrl.trim(),
         whatsappUrl: communityLinks.whatsappUrl.trim(),
       });
-      showNotice('Telegram & WhatsApp channel links saved to Firebase.');
+      showNotice('Telegram & WhatsApp channel links saved to Supabase.');
     } catch {
-      showNotice('Failed to save channel links. Check Firestore rules.');
+      showNotice('Failed to save channel links. Check Supabase RLS policies and admin role.');
     } finally {
       setBusyId(null);
     }
@@ -199,9 +208,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBusyId('save-prices');
     try {
       await saveEcoinPrices({ standardPrice, proPrice });
-      showNotice('Ecoin prices updated across Firebase.');
+      showNotice('Ecoin prices updated in Supabase.');
     } catch {
-      showNotice('Failed to save Ecoin prices. Check Firestore rules.');
+      showNotice('Failed to save Ecoin prices. Check Supabase RLS policies and admin role.');
     } finally {
       setBusyId(null);
     }
@@ -275,7 +284,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ]);
       showNotice(`${userName} has been banned and their upload was declined.`);
     } catch {
-      showNotice('Failed to ban user account. Check Firestore rules.');
+      showNotice('Failed to ban user account. Check Supabase RLS policies and admin role.');
     } finally {
       setBusyId(null);
     }
@@ -313,7 +322,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setReplyText('');
       showNotice('Reply sent to user.');
     } catch {
-      showNotice('Failed to send reply. Check Firestore rules.');
+      showNotice('Failed to send reply. Check Supabase RLS policies and admin role.');
     } finally {
       setBusyId(null);
     }
@@ -391,6 +400,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       <main className="max-w-2xl mx-auto px-4 pt-5 space-y-4">
+        {adminAccessState.checked && !adminAccessState.isAdmin && (
+          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/60 p-3.5 text-xs text-amber-950 dark:text-amber-100 space-y-1">
+            <p className="font-extrabold">Admin Database Role Required in Supabase</p>
+            <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+              Your signed-in account ({adminAccessState.email || 'current user'}) does not have{' '}
+              <code className="font-mono font-bold">is_admin = true</code> in{' '}
+              <code className="font-mono font-bold">public.profiles</code> yet. Run the admin grant SQL
+              in your Supabase SQL Editor so Row Level Security allows admin reads and approvals.
+            </p>
+          </div>
+        )}
+
         {/* Top Metrics Strip */}
         <section className="grid grid-cols-3 gap-2.5">
           <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-3.5">
@@ -1016,7 +1037,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
                 Whatever account details you save here will immediately sync across
-                Firebase to all users on the Ecoin and Upgrade payment pages.
+                Supabase to all users on the Ecoin and Upgrade payment pages.
               </p>
 
               <form onSubmit={handleSaveBank} className="space-y-3.5">
@@ -1099,7 +1120,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
               Set the official Telegram and WhatsApp channel links shown to users on the
-              Groups page. Changes sync across Firebase immediately.
+              Groups page. Changes sync across Supabase immediately.
             </p>
 
             <form onSubmit={handleSaveCommunityLinks} className="space-y-3.5">

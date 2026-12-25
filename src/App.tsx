@@ -4,9 +4,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { auth, analyticsPromise } from './firebase';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { supabase } from './supabase';
 import {
+  applyReferralReward,
   clearCachedSession,
   ensureUserWallet,
   getPendingRegistrationName,
@@ -21,6 +22,14 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 type ViewState = 'landing' | 'register' | 'login' | 'dashboard' | 'admin';
+
+function getMetadataString(user: SupabaseUser, key: string): string {
+  const meta = user.user_metadata;
+  if (meta && typeof meta === 'object' && typeof meta[key] === 'string') {
+    return (meta[key] as string).trim();
+  }
+  return '';
+}
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
@@ -45,10 +54,6 @@ export default function App() {
   const currentUserRef = useRef<UserAccount | null>(currentUser);
   viewRef.current = view;
   currentUserRef.current = currentUser;
-
-  useEffect(() => {
-    void analyticsPromise;
-  }, []);
 
   // Handle phone/browser Back button for top-level views (Admin -> Dashboard, Auth -> Landing)
   useEffect(() => {
@@ -76,45 +81,58 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser && firebaseUser.email) {
-        // Wait for AuthPage's registration handler to finish applying displayName and referral bonus
+    let active = true;
+
+    const syncAuthenticatedUser = async (supaUser: SupabaseUser | null) => {
+      if (!active) return;
+
+      if (supaUser && supaUser.email) {
+        // Wait for AuthPage's registration handler to finish applying profile & referral bonus
         if (isRegistrationInProgress()) {
           setAuthReady(true);
           return;
         }
 
         const cached = loadCachedSession();
+        const metaName = getMetadataString(supaUser, 'full_name');
         const fallbackName =
           getPendingRegistrationName() ||
-          firebaseUser.displayName ||
-          (cached && cached.uid === firebaseUser.uid ? cached.name : '') ||
-          firebaseUser.email.split('@')[0];
+          metaName ||
+          (cached && cached.uid === supaUser.id ? cached.name : '') ||
+          supaUser.email.split('@')[0];
 
         const fallbackAccount: UserAccount = {
-          uid: firebaseUser.uid,
+          uid: supaUser.id,
           name: fallbackName,
-          email: firebaseUser.email,
-          balance: cached && cached.uid === firebaseUser.uid ? cached.balance : 0,
+          email: supaUser.email,
+          balance: cached && cached.uid === supaUser.id ? cached.balance : 0,
           createdAt:
-            cached && cached.uid === firebaseUser.uid
+            cached && cached.uid === supaUser.id
               ? cached.createdAt
-              : firebaseUser.metadata.creationTime || new Date().toISOString(),
+              : supaUser.created_at || new Date().toISOString(),
         };
 
         // Immediately route any signed-in user to their dashboard (never landing page)
         setCurrentUser((prev) =>
-          prev && prev.uid === firebaseUser.uid ? prev : fallbackAccount
+          prev && prev.uid === supaUser.id ? prev : fallbackAccount
         );
         setView((prev) => (prev === 'admin' ? 'admin' : 'dashboard'));
         setAuthReady(true);
 
         try {
           const wallet = await ensureUserWallet(
-            firebaseUser.uid,
+            supaUser.id,
             fallbackName,
-            firebaseUser.email
+            supaUser.email
           );
+
+          // Apply any deferred referral code stored in user metadata (e.g. after email verification)
+          const pendingRef = getMetadataString(supaUser, 'pending_referral_code');
+          if (pendingRef && !wallet.referredBy) {
+            await applyReferralReward(supaUser.id, wallet.name, pendingRef);
+          }
+
+          if (!active) return;
           const syncedAccount: UserAccount = {
             uid: wallet.uid,
             name: wallet.name,
@@ -126,7 +144,8 @@ export default function App() {
           setCurrentUser(syncedAccount);
           setView((prev) => (prev === 'admin' ? 'admin' : 'dashboard'));
         } catch (err) {
-          console.error('Failed to sync user wallet:', err);
+          console.warn('Could not sync user profile with Supabase yet:', err);
+          if (!active) return;
           // Keep user signed into their dashboard using cached/fallback profile
           saveCachedSession(fallbackAccount);
         }
@@ -141,9 +160,29 @@ export default function App() {
         });
         setAuthReady(true);
       }
+    };
+
+    // Restore persistent Supabase session on initial app load
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        void syncAuthenticatedUser(data.session?.user ?? null);
+      })
+      .catch(() => {
+        if (active) setAuthReady(true);
+      });
+
+    // Listen to Supabase auth state changes (sign in, sign out, token refresh)
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      void syncAuthenticatedUser(session?.user ?? null);
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, [initialReferralCode]);
 
   const handleAuthSuccess = (user: UserAccount) => {
@@ -162,7 +201,7 @@ export default function App() {
   const handleLogout = async () => {
     clearCachedSession();
     try {
-      await signOut(auth);
+      await supabase.auth.signOut();
     } catch {
       // ignore signOut errors
     }

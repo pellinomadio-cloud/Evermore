@@ -541,7 +541,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     };
   }, []);
 
-  // Real-time Firestore subscriptions for user wallet, pending uploads, company bank, community links, and support chat
+  // Real-time Supabase subscriptions for user wallet, pending uploads, company bank, community links, and support chat
   useEffect(() => {
     const unsubWallet = subscribeUserWallet(user.uid, (wallet) => {
       setBalance(wallet.balance);
@@ -969,10 +969,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setLastClaimDate(prevState.lastClaimDate);
       setTransactions(prevState.transactions);
       const errText = err instanceof Error ? err.message : '';
-      if (errText.toLowerCase().includes('permission')) {
-        showToast('Save blocked by Firebase Rules. Please publish firestore.rules in Firebase Console.');
+      if (errText.toLowerCase().includes('permission') || errText.toLowerCase().includes('row-level security')) {
+        showToast('Save blocked by Supabase RLS policies. Please run the EverMore SQL setup.');
       } else {
-        showToast('Could not save reward to Firebase. Check your connection and try again.');
+        showToast('Could not save reward to Supabase. Check your connection and try again.');
       }
     } finally {
       setIsClaiming(false);
@@ -1099,10 +1099,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       );
     } catch (err) {
       const errText = err instanceof Error ? err.message : '';
-      if (errText.toLowerCase().includes('permission')) {
-        showToast('Save blocked by Firebase Rules. Please publish firestore.rules in Firebase Console.');
+      if (errText.toLowerCase().includes('permission') || errText.toLowerCase().includes('row-level security')) {
+        showToast('Save blocked by Supabase RLS policies. Please run the EverMore SQL setup.');
       } else {
-        showToast('Could not save mining reward to Firebase. Please try again.');
+        showToast('Could not save mining reward to Supabase. Please try again.');
       }
     } finally {
       setIsClaimingMining(false);
@@ -1219,8 +1219,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       showToast(`+₦${reward.toLocaleString('en-NG')} Gold VIP AI Training reward added!`);
     } catch (err) {
       const errText = err instanceof Error ? err.message : '';
-      if (errText.toLowerCase().includes('permission')) {
-        showToast('Save blocked by Firebase Rules. Please publish firestore.rules in Firebase Console.');
+      if (errText.toLowerCase().includes('permission') || errText.toLowerCase().includes('row-level security')) {
+        showToast('Save blocked by Supabase RLS policies. Please run the EverMore SQL setup.');
       } else {
         showToast('Could not save AI Training reward. Please try again.');
       }
@@ -1276,7 +1276,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             showToast(`+₦${completed.reward.toLocaleString('en-NG')} earned from watching!`);
           })
           .catch(() => {
-            showToast('Could not save Watch to Earn reward to Firebase.');
+            showToast('Could not save Watch to Earn reward to Supabase.');
           });
       }
       return;
@@ -1382,7 +1382,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setPaymentApprovalStatus('pending');
       showToast('Payment receipt submitted for approval.');
     } catch {
-      showToast('Failed to submit receipt. Check Firebase connection.');
+      showToast('Failed to submit receipt. Check your connection and try again.');
     }
   };
 
@@ -1491,7 +1491,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setUpgradeApprovalStatus('pending');
       showToast('Upgrade payment submitted for approval.');
     } catch {
-      showToast('Failed to submit upgrade receipt. Check Firebase connection.');
+      showToast('Failed to submit upgrade receipt. Check your connection and try again.');
     }
   };
 
@@ -1513,7 +1513,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         setTransactions(nextTransactions);
         setUpgradeApprovalStatus('approved');
         void updateUserWallet(user.uid, {
-          accountTier: match.tier,
           transactions: nextTransactions,
         });
         showToast(`Approved! Your account is now ${match.tier} Tier.`);
@@ -1658,7 +1657,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         transactions: nextTransactions,
       });
     } catch {
-      showToast('Failed to sync withdrawal to Firebase.');
+      showToast('Failed to sync withdrawal to Supabase.');
     }
   };
 
@@ -1703,7 +1702,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         transactions: nextTransactions,
       });
     } catch {
-      showToast('Failed to sync purchase to Firebase.');
+      showToast('Failed to sync purchase to Supabase.');
     }
   };
 

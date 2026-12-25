@@ -1,18 +1,6 @@
-import {
-  arrayUnion,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  Unsubscribe,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { formatSupabaseError, isSupabaseSchemaMissingError, supabase } from '../supabase';
+
+export type Unsubscribe = () => void;
 
 export interface TransactionEntry {
   id: string;
@@ -40,6 +28,7 @@ export interface UserWalletData {
   referredBy: string | null;
   isBanned?: boolean;
   bannedReason?: string | null;
+  isAdmin?: boolean;
   createdAt: string;
 }
 
@@ -131,6 +120,36 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
 export const REFERRAL_REWARD_AMOUNT = 3500;
 export const EARNING_UPGRADE_CAP = 600800;
 
+let channelCounter = 0;
+function nextChannelName(prefix: string): string {
+  channelCounter += 1;
+  return `${prefix}-${Date.now()}-${channelCounter}`;
+}
+
+function toSafeNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
+function toTransactions(value: unknown): TransactionEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' ? item.id : `tx-${idx}`,
+      title: typeof item.title === 'string' ? item.title : 'Transaction',
+      amount: toSafeNumber(item.amount, 0),
+      type: item.type === 'debit' ? 'debit' : 'credit',
+      date: typeof item.date === 'string' ? item.date : '',
+    }));
+}
+
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -139,18 +158,28 @@ export function getLocalDateKey(date: Date = new Date()): string {
 }
 
 export function generateReferralCode(uid: string): string {
+  const cleanHex = uid.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (cleanHex.length >= 6) {
+    return `EM-${cleanHex.slice(0, 6)}`;
+  }
   let hash = 0;
   for (let i = 0; i < uid.length; i += 1) {
     hash = (hash * 31 + uid.charCodeAt(i)) >>> 0;
   }
   const partA = hash.toString(36).toUpperCase().padStart(4, 'X').slice(0, 4);
-  const partB = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'M');
+  const partB = cleanHex.slice(0, 2).padEnd(2, 'M');
   return `EM-${partA}${partB}`;
 }
 
-export function deriveFirebaseAuthPassword(pin: string): string {
+/**
+ * Derives a >= 6 character Supabase Auth password from the user's 4-digit PIN.
+ */
+export function deriveAuthPassword(pin: string): string {
   return `EM#${pin.trim()}`;
 }
+
+// Legacy alias kept for compatibility
+export const deriveFirebaseAuthPassword = deriveAuthPassword;
 
 export interface CachedUserSession {
   uid: string;
@@ -163,8 +192,36 @@ export interface CachedUserSession {
 const SESSION_CACHE_KEY = 'evermore_active_session_v1';
 const LEGACY_SESSION_CACHE_KEY = 'incomepro_active_session_v1';
 const WALLET_CACHE_PREFIX = 'evermore_wallet_snapshot_v1_';
+const PENDING_SYNC_PREFIX = 'evermore_pending_profile_sync_v1_';
 let pendingRegistrationName: string | null = null;
 let registrationInProgress = false;
+
+function markPendingProfileSync(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(`${PENDING_SYNC_PREFIX}${uid}`, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function hasPendingProfileSync(uid: string): boolean {
+  if (typeof window === 'undefined' || !uid) return false;
+  try {
+    return window.localStorage.getItem(`${PENDING_SYNC_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function clearPendingProfileSync(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.removeItem(`${PENDING_SYNC_PREFIX}${uid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function setRegistrationState(inProgress: boolean, name?: string): void {
   registrationInProgress = inProgress;
@@ -264,6 +321,9 @@ export function loadCachedWallet(uid: string): UserWalletData | null {
           ? parsed.referralCode.trim().toUpperCase()
           : generateReferralCode(uid),
       referredBy: typeof parsed.referredBy === 'string' ? parsed.referredBy : null,
+      isBanned: Boolean(parsed.isBanned),
+      bannedReason: typeof parsed.bannedReason === 'string' ? parsed.bannedReason : null,
+      isAdmin: Boolean(parsed.isAdmin),
       createdAt:
         typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
     };
@@ -317,6 +377,112 @@ export async function compressReceiptFile(file: File): Promise<string | undefine
   });
 }
 
+// ==================== ROW MAPPERS ====================
+
+function mapProfileRow(row: Record<string, unknown>, fallbackName = 'User', fallbackEmail = ''): UserWalletData {
+  const uid = typeof row.id === 'string' ? row.id : '';
+  const refCode =
+    typeof row.referral_code === 'string' && row.referral_code.trim()
+      ? row.referral_code.trim().toUpperCase()
+      : generateReferralCode(uid);
+  const rawTier = row.account_tier;
+  const accountTier: 'Starter' | 'Silver' | 'Gold VIP' =
+    rawTier === 'Silver' || rawTier === 'Gold VIP' ? rawTier : 'Starter';
+
+  return {
+    uid,
+    name: typeof row.name === 'string' && row.name.trim() ? row.name : fallbackName,
+    email: typeof row.email === 'string' && row.email.trim() ? row.email : fallbackEmail,
+    balance: toSafeNumber(row.balance, 0),
+    invitesCount: toSafeNumber(row.invites_count, 0),
+    checkInCount: toSafeNumber(row.check_in_count, 0),
+    earnedTotal: toSafeNumber(row.earned_total, 0),
+    purchasedCodes: toStringArray(row.purchased_codes),
+    unseenApprovedCodes: toStringArray(row.unseen_approved_codes),
+    lastClaimDate: typeof row.last_claim_date === 'string' ? row.last_claim_date : null,
+    transactions: toTransactions(row.transactions),
+    watchedVideoIds: toStringArray(row.watched_video_ids),
+    accountTier,
+    referralCode: refCode,
+    referredBy: typeof row.referred_by === 'string' ? row.referred_by : null,
+    isBanned: Boolean(row.is_banned),
+    bannedReason: typeof row.banned_reason === 'string' ? row.banned_reason : null,
+    isAdmin: Boolean(row.is_admin),
+    createdAt:
+      typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  };
+}
+
+function mapEcoinSubmissionRow(row: Record<string, unknown>): EcoinSubmission {
+  const status =
+    row.status === 'approved' || row.status === 'declined' ? row.status : 'pending';
+  return {
+    id: String(row.id || ''),
+    userId: String(row.user_id || ''),
+    userName: typeof row.user_name === 'string' ? row.user_name : 'User',
+    userEmail: typeof row.user_email === 'string' ? row.user_email : '',
+    plan: row.plan === 'pro' ? 'pro' : 'standard',
+    amount: toSafeNumber(row.amount, 0),
+    receiptName: typeof row.receipt_name === 'string' ? row.receipt_name : 'receipt',
+    receiptPreviewUrl:
+      typeof row.receipt_preview_url === 'string' ? row.receipt_preview_url : undefined,
+    status,
+    ecoinCode: typeof row.ecoin_code === 'string' ? row.ecoin_code : undefined,
+    createdAt:
+      typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  };
+}
+
+function mapUpgradeSubmissionRow(row: Record<string, unknown>): UpgradeSubmission {
+  const status =
+    row.status === 'approved' || row.status === 'declined' ? row.status : 'pending';
+  return {
+    id: String(row.id || ''),
+    userId: String(row.user_id || ''),
+    userName: typeof row.user_name === 'string' ? row.user_name : 'User',
+    userEmail: typeof row.user_email === 'string' ? row.user_email : '',
+    tier: row.tier === 'Gold VIP' ? 'Gold VIP' : 'Silver',
+    amount: toSafeNumber(row.amount, 0),
+    receiptName: typeof row.receipt_name === 'string' ? row.receipt_name : 'receipt',
+    receiptPreviewUrl:
+      typeof row.receipt_preview_url === 'string' ? row.receipt_preview_url : undefined,
+    status,
+    createdAt:
+      typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  };
+}
+
+function mapSupportThreadRow(row: Record<string, unknown>): SupportThread {
+  const rawMessages = Array.isArray(row.messages) ? row.messages : [];
+  const messages: SupportMessage[] = rawMessages
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m, idx) => ({
+      id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
+      sender: m.sender === 'admin' ? 'admin' : 'user',
+      text: typeof m.text === 'string' ? m.text : '',
+      createdAt:
+        typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
+    }));
+
+  const lastMessage = messages[messages.length - 1];
+  const awaitingAdminReply =
+    typeof row.awaiting_admin_reply === 'boolean'
+      ? row.awaiting_admin_reply
+      : lastMessage?.sender === 'user';
+
+  return {
+    userId: String(row.user_id || ''),
+    userName: typeof row.user_name === 'string' ? row.user_name : 'User',
+    userEmail: typeof row.user_email === 'string' ? row.user_email : '',
+    messages,
+    awaitingAdminReply,
+    lastMessageAt:
+      typeof row.last_message_at === 'string'
+        ? row.last_message_at
+        : lastMessage?.createdAt || new Date().toISOString(),
+  };
+}
+
 // ==================== USER WALLET & PROFILE ====================
 
 export async function ensureUserWallet(
@@ -324,52 +490,22 @@ export async function ensureUserWallet(
   name: string,
   email: string
 ): Promise<UserWalletData> {
-  const userPath = `users/${uid}`;
-  const userRef = doc(db, 'users', uid);
+  const cleanName = name.trim() || email.split('@')[0] || 'User';
+  const cleanEmail = email.trim().toLowerCase();
 
-  try {
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      const existingReferralCode =
-        typeof data.referralCode === 'string' && data.referralCode.trim()
-          ? data.referralCode.trim().toUpperCase()
-          : generateReferralCode(uid);
-      if (typeof data.referralCode !== 'string' || !data.referralCode.trim()) {
-        updateDoc(userRef, { referralCode: existingReferralCode }).catch(() => {});
-      }
+  const buildFallbackWallet = (): UserWalletData => {
+    const cached = loadCachedWallet(uid);
+    if (cached) {
       return {
-        uid,
-        name: typeof data.name === 'string' ? data.name : name,
-        email: typeof data.email === 'string' ? data.email : email,
-        balance: typeof data.balance === 'number' ? data.balance : 0,
-        invitesCount: typeof data.invitesCount === 'number' ? data.invitesCount : 0,
-        checkInCount: typeof data.checkInCount === 'number' ? data.checkInCount : 0,
-        earnedTotal: typeof data.earnedTotal === 'number' ? data.earnedTotal : 0,
-        purchasedCodes: Array.isArray(data.purchasedCodes) ? data.purchasedCodes : [],
-        unseenApprovedCodes: Array.isArray(data.unseenApprovedCodes)
-          ? data.unseenApprovedCodes
-          : [],
-        lastClaimDate: typeof data.lastClaimDate === 'string' ? data.lastClaimDate : null,
-        transactions: Array.isArray(data.transactions) ? data.transactions : [],
-        watchedVideoIds: Array.isArray(data.watchedVideoIds) ? data.watchedVideoIds : [],
-        accountTier:
-          data.accountTier === 'Silver' || data.accountTier === 'Gold VIP'
-            ? data.accountTier
-            : 'Starter',
-        referralCode: existingReferralCode,
-        referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
-        isBanned: Boolean(data.isBanned),
-        bannedReason: typeof data.bannedReason === 'string' ? data.bannedReason : null,
-        createdAt:
-          typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+        ...cached,
+        name: cached.name || cleanName,
+        email: cached.email || cleanEmail,
       };
     }
-
-    const initialWallet: UserWalletData = {
+    return {
       uid,
-      name: name.trim() || email.split('@')[0] || 'User',
-      email: email.trim().toLowerCase(),
+      name: cleanName,
+      email: cleanEmail,
       balance: 0,
       invitesCount: 0,
       checkInCount: 0,
@@ -384,60 +520,206 @@ export async function ensureUserWallet(
       referredBy: null,
       isBanned: false,
       bannedReason: null,
+      isAdmin: false,
       createdAt: new Date().toISOString(),
     };
+  };
 
-    await setDoc(userRef, initialWallet);
-    return initialWallet;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
+  const { data: existing, error: selectErr } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', uid)
+    .maybeSingle();
+
+  if (selectErr) {
+    if (isSupabaseSchemaMissingError(selectErr)) {
+      console.warn(
+        'Supabase table public.profiles is not created yet. Run supabase/schema.sql in your Supabase SQL Editor.'
+      );
+      return buildFallbackWallet();
+    }
+    throw formatSupabaseError(selectErr, 'Could not load user profile from Supabase.');
   }
+
+  if (existing) {
+    const mapped = mapProfileRow(existing as Record<string, unknown>, cleanName, cleanEmail);
+    // Sync user's full name if the DB trigger defaulted it to email prefix
+    if (
+      cleanName &&
+      cleanName !== cleanEmail.split('@')[0] &&
+      mapped.name === cleanEmail.split('@')[0]
+    ) {
+      void supabase.from('profiles').update({ name: cleanName }).eq('id', uid);
+      mapped.name = cleanName;
+    }
+
+    // If rewards were claimed locally before supabase/schema.sql was run, sync them up once
+    if (hasPendingProfileSync(uid)) {
+      const cached = loadCachedWallet(uid);
+      const cloudIsEmpty =
+        mapped.balance === 0 &&
+        mapped.earnedTotal === 0 &&
+        mapped.checkInCount === 0 &&
+        mapped.transactions.length === 0;
+      if (
+        cached &&
+        cloudIsEmpty &&
+        (cached.balance > 0 || cached.earnedTotal > 0 || cached.transactions.length > 0)
+      ) {
+        const { error: syncErr } = await supabase
+          .from('profiles')
+          .update({
+            balance: cached.balance,
+            check_in_count: cached.checkInCount,
+            earned_total: cached.earnedTotal,
+            last_claim_date: cached.lastClaimDate,
+            transactions: cached.transactions,
+            watched_video_ids: cached.watchedVideoIds,
+          })
+          .eq('id', uid);
+        if (!syncErr) {
+          clearPendingProfileSync(uid);
+          return {
+            ...mapped,
+            balance: cached.balance,
+            checkInCount: cached.checkInCount,
+            earnedTotal: cached.earnedTotal,
+            lastClaimDate: cached.lastClaimDate,
+            transactions: cached.transactions,
+            watchedVideoIds: cached.watchedVideoIds,
+          };
+        }
+      } else {
+        clearPendingProfileSync(uid);
+      }
+    }
+
+    return mapped;
+  }
+
+  const initialRow = {
+    id: uid,
+    name: cleanName,
+    email: cleanEmail,
+    balance: 0,
+    invites_count: 0,
+    check_in_count: 0,
+    earned_total: 0,
+    purchased_codes: [] as string[],
+    unseen_approved_codes: [] as string[],
+    last_claim_date: null as string | null,
+    transactions: [] as TransactionEntry[],
+    watched_video_ids: [] as string[],
+    account_tier: 'Starter' as const,
+    referral_code: generateReferralCode(uid),
+    referred_by: null as string | null,
+    is_banned: false,
+    banned_reason: null as string | null,
+    is_admin: false,
+  };
+
+  const { data: inserted, error: insertErr } = await supabase
+    .from('profiles')
+    .insert(initialRow)
+    .select('*')
+    .single();
+
+  if (insertErr) {
+    if (isSupabaseSchemaMissingError(insertErr)) {
+      return buildFallbackWallet();
+    }
+    // Handle concurrent creation by DB trigger (unique violation 23505)
+    if ((insertErr as { code?: string }).code === '23505') {
+      const { data: refetched } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', uid)
+        .maybeSingle();
+      if (refetched) {
+        return mapProfileRow(refetched as Record<string, unknown>, cleanName, cleanEmail);
+      }
+    }
+    throw formatSupabaseError(insertErr, 'Could not initialize user profile in Supabase.');
+  }
+
+  return mapProfileRow(inserted as Record<string, unknown>, cleanName, cleanEmail);
 }
 
 export function subscribeUserWallet(
   uid: string,
   onData: (wallet: UserWalletData) => void
 ): Unsubscribe {
-  const userPath = `users/${uid}`;
-  return onSnapshot(
-    doc(db, 'users', uid),
-    (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data();
-      onData({
-        uid,
-        name: typeof data.name === 'string' ? data.name : 'User',
-        email: typeof data.email === 'string' ? data.email : '',
-        balance: typeof data.balance === 'number' ? data.balance : 0,
-        invitesCount: typeof data.invitesCount === 'number' ? data.invitesCount : 0,
-        checkInCount: typeof data.checkInCount === 'number' ? data.checkInCount : 0,
-        earnedTotal: typeof data.earnedTotal === 'number' ? data.earnedTotal : 0,
-        purchasedCodes: Array.isArray(data.purchasedCodes) ? data.purchasedCodes : [],
-        unseenApprovedCodes: Array.isArray(data.unseenApprovedCodes)
-          ? data.unseenApprovedCodes
-          : [],
-        lastClaimDate: typeof data.lastClaimDate === 'string' ? data.lastClaimDate : null,
-        transactions: Array.isArray(data.transactions) ? data.transactions : [],
-        watchedVideoIds: Array.isArray(data.watchedVideoIds) ? data.watchedVideoIds : [],
-        accountTier:
-          data.accountTier === 'Silver' || data.accountTier === 'Gold VIP'
-            ? data.accountTier
-            : 'Starter',
-        referralCode:
-          typeof data.referralCode === 'string' && data.referralCode.trim()
-            ? data.referralCode.trim().toUpperCase()
-            : generateReferralCode(uid),
-        referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
-        isBanned: Boolean(data.isBanned),
-        bannedReason: typeof data.bannedReason === 'string' ? data.bannedReason : null,
-        createdAt:
-          typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
-      });
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, userPath);
+  let active = true;
+
+  const fetchWallet = async () => {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', uid)
+      .maybeSingle();
+    if (!active || error || !data) return;
+    const mapped = mapProfileRow(data as Record<string, unknown>);
+    if (
+      hasPendingProfileSync(uid) &&
+      mapped.balance === 0 &&
+      mapped.earnedTotal === 0 &&
+      mapped.checkInCount === 0 &&
+      mapped.transactions.length === 0
+    ) {
+      const cached = loadCachedWallet(uid);
+      if (cached && (cached.balance > 0 || cached.earnedTotal > 0 || cached.transactions.length > 0)) {
+        return;
+      }
     }
-  );
+    onData(mapped);
+  };
+
+  void fetchWallet();
+
+  const channel = supabase
+    .channel(nextChannelName(`profile-${uid}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'profiles',
+        filter: `id=eq.${uid}`,
+      },
+      (payload) => {
+        if (!active) return;
+        if (payload.new && typeof payload.new === 'object' && 'id' in payload.new) {
+          onData(mapProfileRow(payload.new as Record<string, unknown>));
+        } else {
+          void fetchWallet();
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function checkIsCurrentUserAdmin(): Promise<{
+  isAdmin: boolean;
+  email: string | null;
+}> {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { isAdmin: false, email: null };
+  const { data } = await supabase
+    .from('profiles')
+    .select('is_admin')
+    .eq('id', user.id)
+    .maybeSingle();
+  return {
+    isAdmin: Boolean((data as { is_admin?: boolean } | null)?.is_admin),
+    email: user.email ?? null,
+  };
 }
 
 export async function setUserBanStatus(
@@ -445,98 +727,39 @@ export async function setUserBanStatus(
   isBanned: boolean,
   reason?: string
 ): Promise<void> {
-  const userPath = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      isBanned,
-      bannedReason: isBanned
+  const { error } = await supabase
+    .from('profiles')
+    .update({
+      is_banned: isBanned,
+      banned_reason: isBanned
         ? reason?.trim() || 'Your account has been suspended by EverMore administration.'
         : null,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
+    })
+    .eq('id', uid);
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to update user ban status.');
   }
 }
 
 export async function applyReferralReward(
-  newUserUid: string,
+  _newUserUid: string,
   newUserName: string,
   rawReferralCode: string
 ): Promise<boolean> {
   const cleaned = rawReferralCode.trim().toUpperCase();
   if (!cleaned) return false;
 
-  const candidateCodes =
-    cleaned.startsWith('EM-') || cleaned.startsWith('IP-')
-      ? [cleaned]
-      : [cleaned, `EM-${cleaned}`, `IP-${cleaned}`];
-
   try {
-    const newUserRef = doc(db, 'users', newUserUid);
-    const newUserSnap = await getDoc(newUserRef);
-    if (newUserSnap.exists() && newUserSnap.data().referredBy) {
+    const { data, error } = await supabase.rpc('apply_referral_reward', {
+      p_referral_code: cleaned,
+      p_new_user_name: newUserName.trim() || 'New Member',
+    });
+    if (error) {
+      console.warn('Could not apply referral reward:', error.message);
       return false;
     }
-
-    let matchedReferrer: { id: string; data: Record<string, unknown> } | null = null;
-    for (const code of candidateCodes) {
-      const q = query(collection(db, 'users'), where('referralCode', '==', code));
-      const snap = await getDocs(q);
-      const found = snap.docs.find((d) => d.id !== newUserUid);
-      if (found) {
-        matchedReferrer = { id: found.id, data: found.data() as Record<string, unknown> };
-        break;
-      }
-    }
-
-    if (!matchedReferrer) {
-      return false;
-    }
-
-    const refData = matchedReferrer.data;
-    const prevBalance = typeof refData.balance === 'number' ? refData.balance : 0;
-    const referrerTier =
-      refData.accountTier === 'Silver' || refData.accountTier === 'Gold VIP'
-        ? refData.accountTier
-        : 'Starter';
-    if (referrerTier === 'Starter' && prevBalance >= EARNING_UPGRADE_CAP) {
-      return false;
-    }
-    const prevEarned = typeof refData.earnedTotal === 'number' ? refData.earnedTotal : 0;
-    const prevInvites = typeof refData.invitesCount === 'number' ? refData.invitesCount : 0;
-    const prevTransactions = Array.isArray(refData.transactions)
-      ? (refData.transactions as TransactionEntry[])
-      : [];
-
-    const referralTx: TransactionEntry = {
-      id: `tx-ref-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      title: `Referral Bonus (${newUserName.trim() || 'New Member'})`,
-      amount: REFERRAL_REWARD_AMOUNT,
-      type: 'credit',
-      date: new Date().toLocaleString('en-NG', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    };
-
-    const referrerCode =
-      typeof refData.referralCode === 'string' ? refData.referralCode : candidateCodes[0];
-
-    await Promise.all([
-      updateDoc(doc(db, 'users', matchedReferrer.id), {
-        balance: prevBalance + REFERRAL_REWARD_AMOUNT,
-        earnedTotal: prevEarned + REFERRAL_REWARD_AMOUNT,
-        invitesCount: prevInvites + 1,
-        transactions: [referralTx, ...prevTransactions].slice(0, 50),
-      }),
-      updateDoc(newUserRef, {
-        referredBy: referrerCode,
-      }),
-    ]);
-
-    return true;
+    return Boolean(data);
   } catch (error) {
     console.warn('Could not apply referral reward:', error);
     return false;
@@ -554,65 +777,168 @@ export async function updateUserWallet(
     referralCode?: string;
   }
 ): Promise<void> {
-  const userPath = `users/${uid}`;
-  const userRef = doc(db, 'users', uid);
-  try {
-    await updateDoc(userRef, updates);
-  } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const msg = error instanceof Error ? error.message : String(error);
-    const isNotFound =
-      code === 'not-found' ||
-      msg.toLowerCase().includes('no document to update') ||
-      msg.toLowerCase().includes('not-found');
+  const dbPatch: Record<string, unknown> = {};
+  if (updates.name !== undefined) dbPatch.name = updates.name;
+  if (updates.email !== undefined) dbPatch.email = updates.email;
+  if (updates.balance !== undefined) dbPatch.balance = updates.balance;
+  if (updates.invitesCount !== undefined) dbPatch.invites_count = updates.invitesCount;
+  if (updates.checkInCount !== undefined) dbPatch.check_in_count = updates.checkInCount;
+  if (updates.earnedTotal !== undefined) dbPatch.earned_total = updates.earnedTotal;
+  if (updates.purchasedCodes !== undefined) dbPatch.purchased_codes = updates.purchasedCodes;
+  if (updates.unseenApprovedCodes !== undefined) {
+    dbPatch.unseen_approved_codes = updates.unseenApprovedCodes;
+  }
+  if (updates.lastClaimDate !== undefined) dbPatch.last_claim_date = updates.lastClaimDate;
+  if (updates.transactions !== undefined) dbPatch.transactions = updates.transactions;
+  if (updates.watchedVideoIds !== undefined) dbPatch.watched_video_ids = updates.watchedVideoIds;
+  if (updates.accountTier !== undefined) dbPatch.account_tier = updates.accountTier;
+  if (updates.referralCode !== undefined) dbPatch.referral_code = updates.referralCode;
+  if (updates.referredBy !== undefined) dbPatch.referred_by = updates.referredBy;
+  if (updates.isBanned !== undefined) dbPatch.is_banned = updates.isBanned;
+  if (updates.bannedReason !== undefined) dbPatch.banned_reason = updates.bannedReason;
 
-    if (isNotFound && fallbackProfile) {
-      try {
-        const baseWallet: UserWalletData = {
-          uid,
-          name: fallbackProfile.name.trim() || fallbackProfile.email.split('@')[0] || 'User',
-          email: fallbackProfile.email.trim().toLowerCase(),
-          balance: 0,
-          invitesCount: 0,
-          checkInCount: 0,
-          earnedTotal: 0,
-          purchasedCodes: [],
-          unseenApprovedCodes: [],
-          lastClaimDate: null,
-          transactions: [],
-          watchedVideoIds: [],
-          accountTier: fallbackProfile.accountTier || 'Starter',
-          referralCode: fallbackProfile.referralCode || generateReferralCode(uid),
-          referredBy: null,
-          createdAt: fallbackProfile.createdAt || new Date().toISOString(),
-          ...updates,
-        };
-        await setDoc(userRef, baseWallet, { merge: true });
-        return;
-      } catch (fallbackErr) {
-        handleFirestoreError(fallbackErr, OperationType.WRITE, userPath);
-      }
+  if (Object.keys(dbPatch).length === 0) return;
+
+  const persistLocallyForPendingSchema = () => {
+    const cached = loadCachedWallet(uid);
+    const merged: UserWalletData = {
+      uid,
+      name:
+        updates.name ??
+        cached?.name ??
+        fallbackProfile?.name?.trim() ??
+        fallbackProfile?.email?.split('@')[0] ??
+        'User',
+      email:
+        updates.email ??
+        cached?.email ??
+        fallbackProfile?.email?.trim().toLowerCase() ??
+        '',
+      balance: updates.balance ?? cached?.balance ?? 0,
+      invitesCount: updates.invitesCount ?? cached?.invitesCount ?? 0,
+      checkInCount: updates.checkInCount ?? cached?.checkInCount ?? 0,
+      earnedTotal: updates.earnedTotal ?? cached?.earnedTotal ?? 0,
+      purchasedCodes: updates.purchasedCodes ?? cached?.purchasedCodes ?? [],
+      unseenApprovedCodes: updates.unseenApprovedCodes ?? cached?.unseenApprovedCodes ?? [],
+      lastClaimDate:
+        updates.lastClaimDate !== undefined
+          ? updates.lastClaimDate
+          : cached?.lastClaimDate ?? null,
+      transactions: updates.transactions ?? cached?.transactions ?? [],
+      watchedVideoIds: updates.watchedVideoIds ?? cached?.watchedVideoIds ?? [],
+      accountTier:
+        updates.accountTier ?? cached?.accountTier ?? fallbackProfile?.accountTier ?? 'Starter',
+      referralCode:
+        updates.referralCode ??
+        cached?.referralCode ??
+        fallbackProfile?.referralCode ??
+        generateReferralCode(uid),
+      referredBy:
+        updates.referredBy !== undefined ? updates.referredBy : cached?.referredBy ?? null,
+      isBanned: updates.isBanned ?? cached?.isBanned ?? false,
+      bannedReason:
+        updates.bannedReason !== undefined
+          ? updates.bannedReason
+          : cached?.bannedReason ?? null,
+      isAdmin: cached?.isAdmin ?? false,
+      createdAt:
+        cached?.createdAt ?? fallbackProfile?.createdAt ?? new Date().toISOString(),
+    };
+    saveCachedWallet(merged);
+    markPendingProfileSync(uid);
+  };
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update(dbPatch)
+    .eq('id', uid)
+    .select('id');
+
+  if (!error && Array.isArray(data) && data.length > 0) {
+    clearPendingProfileSync(uid);
+    return;
+  }
+
+  if (error && isSupabaseSchemaMissingError(error)) {
+    console.warn(
+      'Supabase table public.profiles is not created yet; saved wallet update locally until supabase/schema.sql is run.'
+    );
+    persistLocallyForPendingSchema();
+    return;
+  }
+
+  // If the profile row didn't exist yet, create it with fallbackProfile and apply the patch
+  if (!error && (!data || data.length === 0) && fallbackProfile) {
+    const insertPayload = {
+      id: uid,
+      name: fallbackProfile.name.trim() || fallbackProfile.email.split('@')[0] || 'User',
+      email: fallbackProfile.email.trim().toLowerCase(),
+      referral_code: fallbackProfile.referralCode || generateReferralCode(uid),
+      account_tier: 'Starter',
+      is_admin: false,
+      is_banned: false,
+      ...dbPatch,
+    };
+    const { error: insertErr } = await supabase.from('profiles').insert(insertPayload);
+    if (!insertErr) {
+      clearPendingProfileSync(uid);
+      return;
     }
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
+    if (isSupabaseSchemaMissingError(insertErr)) {
+      persistLocallyForPendingSchema();
+      return;
+    }
+    // If row was concurrently created (23505), retry normal update
+    if ((insertErr as { code?: string }).code === '23505') {
+      const { error: retryErr } = await supabase
+        .from('profiles')
+        .update(dbPatch)
+        .eq('id', uid);
+      if (!retryErr) {
+        clearPendingProfileSync(uid);
+        return;
+      }
+      throw formatSupabaseError(retryErr, 'Failed to sync wallet update.');
+    }
+    throw formatSupabaseError(insertErr, 'Failed to sync wallet update.');
+  }
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to update user wallet.');
   }
 }
 
 // ==================== COMPANY BANK DETAILS ====================
 
+function parseCompanyBank(raw: unknown): CompanyBankDetails {
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    bankName:
+      typeof data.bankName === 'string' && data.bankName.trim()
+        ? data.bankName
+        : DEFAULT_COMPANY_BANK.bankName,
+    accountNumber:
+      typeof data.accountNumber === 'string' && data.accountNumber.trim()
+        ? data.accountNumber
+        : DEFAULT_COMPANY_BANK.accountNumber,
+    accountName:
+      typeof data.accountName === 'string' && data.accountName.trim()
+        ? data.accountName
+        : DEFAULT_COMPANY_BANK.accountName,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+  };
+}
+
 export async function getCompanyBankDetails(): Promise<CompanyBankDetails> {
-  const path = 'appConfig/companyBank';
   try {
-    const snap = await getDoc(doc(db, 'appConfig', 'companyBank'));
-    if (!snap.exists()) return DEFAULT_COMPANY_BANK;
-    const data = snap.data();
-    return {
-      bankName: data.bankName || DEFAULT_COMPANY_BANK.bankName,
-      accountNumber: data.accountNumber || DEFAULT_COMPANY_BANK.accountNumber,
-      accountName: data.accountName || DEFAULT_COMPANY_BANK.accountName,
-      updatedAt: data.updatedAt,
-    };
-  } catch (error) {
-    console.warn('Using default company bank details:', error);
+    const { data, error } = await supabase
+      .from('app_config')
+      .select('value, updated_at')
+      .eq('key', 'company_bank')
+      .maybeSingle();
+    if (error || !data) return DEFAULT_COMPANY_BANK;
+    return parseCompanyBank(data.value);
+  } catch {
     return DEFAULT_COMPANY_BANK;
   }
 }
@@ -620,64 +946,86 @@ export async function getCompanyBankDetails(): Promise<CompanyBankDetails> {
 export function subscribeCompanyBankDetails(
   onData: (details: CompanyBankDetails) => void
 ): Unsubscribe {
-  const path = 'appConfig/companyBank';
-  return onSnapshot(
-    doc(db, 'appConfig', 'companyBank'),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(DEFAULT_COMPANY_BANK);
-        return;
+  let active = true;
+  const load = async () => {
+    const details = await getCompanyBankDetails();
+    if (active) onData(details);
+  };
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('config-bank'))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'app_config',
+        filter: 'key=eq.company_bank',
+      },
+      (payload) => {
+        if (!active) return;
+        const nextRow = payload.new as { value?: unknown } | undefined;
+        if (nextRow?.value) {
+          onData(parseCompanyBank(nextRow.value));
+        } else {
+          void load();
+        }
       }
-      const data = snap.data();
-      onData({
-        bankName: data.bankName || DEFAULT_COMPANY_BANK.bankName,
-        accountNumber: data.accountNumber || DEFAULT_COMPANY_BANK.accountNumber,
-        accountName: data.accountName || DEFAULT_COMPANY_BANK.accountName,
-        updatedAt: data.updatedAt,
-      });
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  );
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function saveCompanyBankDetails(
   details: CompanyBankDetails
 ): Promise<void> {
-  const path = 'appConfig/companyBank';
-  try {
-    await setDoc(doc(db, 'appConfig', 'companyBank'), {
-      bankName: details.bankName.trim(),
-      accountNumber: details.accountNumber.trim(),
-      accountName: details.accountName.trim(),
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('app_config').upsert(
+    {
+      key: 'company_bank',
+      value: {
+        bankName: details.bankName.trim(),
+        accountNumber: details.accountNumber.trim(),
+        accountName: details.accountName.trim(),
+        updatedAt: now,
+      },
+      updated_at: now,
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to save company bank details.');
   }
 }
 
 // ==================== ECOIN PRICING ====================
 
+function parseEcoinPrices(raw: unknown): EcoinPrices {
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const standard = toSafeNumber(data.standardPrice, DEFAULT_ECOIN_PRICES.standardPrice);
+  const pro = toSafeNumber(data.proPrice, DEFAULT_ECOIN_PRICES.proPrice);
+  return {
+    standardPrice: standard > 0 ? standard : DEFAULT_ECOIN_PRICES.standardPrice,
+    proPrice: pro > 0 ? pro : DEFAULT_ECOIN_PRICES.proPrice,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+  };
+}
+
 export async function getEcoinPrices(): Promise<EcoinPrices> {
   try {
-    const snap = await getDoc(doc(db, 'appConfig', 'ecoinPrices'));
-    if (!snap.exists()) return DEFAULT_ECOIN_PRICES;
-    const data = snap.data();
-    return {
-      standardPrice:
-        typeof data.standardPrice === 'number' && data.standardPrice > 0
-          ? data.standardPrice
-          : DEFAULT_ECOIN_PRICES.standardPrice,
-      proPrice:
-        typeof data.proPrice === 'number' && data.proPrice > 0
-          ? data.proPrice
-          : DEFAULT_ECOIN_PRICES.proPrice,
-      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-    };
-  } catch (error) {
-    console.warn('Using default Ecoin prices:', error);
+    const { data, error } = await supabase
+      .from('app_config')
+      .select('value')
+      .eq('key', 'ecoin_prices')
+      .maybeSingle();
+    if (error || !data) return DEFAULT_ECOIN_PRICES;
+    return parseEcoinPrices(data.value);
+  } catch {
     return DEFAULT_ECOIN_PRICES;
   }
 }
@@ -685,60 +1033,81 @@ export async function getEcoinPrices(): Promise<EcoinPrices> {
 export function subscribeEcoinPrices(
   onData: (prices: EcoinPrices) => void
 ): Unsubscribe {
-  const path = 'appConfig/ecoinPrices';
-  return onSnapshot(
-    doc(db, 'appConfig', 'ecoinPrices'),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(DEFAULT_ECOIN_PRICES);
-        return;
+  let active = true;
+  const load = async () => {
+    const prices = await getEcoinPrices();
+    if (active) onData(prices);
+  };
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('config-prices'))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'app_config',
+        filter: 'key=eq.ecoin_prices',
+      },
+      (payload) => {
+        if (!active) return;
+        const nextRow = payload.new as { value?: unknown } | undefined;
+        if (nextRow?.value) {
+          onData(parseEcoinPrices(nextRow.value));
+        } else {
+          void load();
+        }
       }
-      const data = snap.data();
-      onData({
-        standardPrice:
-          typeof data.standardPrice === 'number' && data.standardPrice > 0
-            ? data.standardPrice
-            : DEFAULT_ECOIN_PRICES.standardPrice,
-        proPrice:
-          typeof data.proPrice === 'number' && data.proPrice > 0
-            ? data.proPrice
-            : DEFAULT_ECOIN_PRICES.proPrice,
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-      });
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  );
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function saveEcoinPrices(prices: EcoinPrices): Promise<void> {
-  const path = 'appConfig/ecoinPrices';
-  try {
-    await setDoc(doc(db, 'appConfig', 'ecoinPrices'), {
-      standardPrice: Math.round(prices.standardPrice),
-      proPrice: Math.round(prices.proPrice),
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('app_config').upsert(
+    {
+      key: 'ecoin_prices',
+      value: {
+        standardPrice: Math.round(prices.standardPrice),
+        proPrice: Math.round(prices.proPrice),
+        updatedAt: now,
+      },
+      updated_at: now,
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to save Ecoin prices.');
   }
 }
 
 // ==================== COMMUNITY CHANNEL LINKS ====================
 
+function parseCommunityLinks(raw: unknown): CommunityLinks {
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    telegramUrl: typeof data.telegramUrl === 'string' ? data.telegramUrl : '',
+    whatsappUrl: typeof data.whatsappUrl === 'string' ? data.whatsappUrl : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+  };
+}
+
 export async function getCommunityLinks(): Promise<CommunityLinks> {
   try {
-    const snap = await getDoc(doc(db, 'appConfig', 'communityLinks'));
-    if (!snap.exists()) return DEFAULT_COMMUNITY_LINKS;
-    const data = snap.data();
-    return {
-      telegramUrl: typeof data.telegramUrl === 'string' ? data.telegramUrl : '',
-      whatsappUrl: typeof data.whatsappUrl === 'string' ? data.whatsappUrl : '',
-      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-    };
-  } catch (error) {
-    console.warn('Using default community links:', error);
+    const { data, error } = await supabase
+      .from('app_config')
+      .select('value')
+      .eq('key', 'community_links')
+      .maybeSingle();
+    if (error || !data) return DEFAULT_COMMUNITY_LINKS;
+    return parseCommunityLinks(data.value);
+  } catch {
     return DEFAULT_COMMUNITY_LINKS;
   }
 }
@@ -746,161 +1115,246 @@ export async function getCommunityLinks(): Promise<CommunityLinks> {
 export function subscribeCommunityLinks(
   onData: (links: CommunityLinks) => void
 ): Unsubscribe {
-  const path = 'appConfig/communityLinks';
-  return onSnapshot(
-    doc(db, 'appConfig', 'communityLinks'),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(DEFAULT_COMMUNITY_LINKS);
-        return;
+  let active = true;
+  const load = async () => {
+    const links = await getCommunityLinks();
+    if (active) onData(links);
+  };
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('config-links'))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'app_config',
+        filter: 'key=eq.community_links',
+      },
+      (payload) => {
+        if (!active) return;
+        const nextRow = payload.new as { value?: unknown } | undefined;
+        if (nextRow?.value) {
+          onData(parseCommunityLinks(nextRow.value));
+        } else {
+          void load();
+        }
       }
-      const data = snap.data();
-      onData({
-        telegramUrl: typeof data.telegramUrl === 'string' ? data.telegramUrl : '',
-        whatsappUrl: typeof data.whatsappUrl === 'string' ? data.whatsappUrl : '',
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-      });
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  );
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function saveCommunityLinks(links: CommunityLinks): Promise<void> {
-  const path = 'appConfig/communityLinks';
-  try {
-    await setDoc(doc(db, 'appConfig', 'communityLinks'), {
-      telegramUrl: links.telegramUrl.trim(),
-      whatsappUrl: links.whatsappUrl.trim(),
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('app_config').upsert(
+    {
+      key: 'community_links',
+      value: {
+        telegramUrl: links.telegramUrl.trim(),
+        whatsappUrl: links.whatsappUrl.trim(),
+        updatedAt: now,
+      },
+      updated_at: now,
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to save community links.');
   }
 }
 
 // ==================== ECOIN SUBMISSIONS ====================
 
 export async function addEcoinSubmission(submission: EcoinSubmission): Promise<void> {
-  const path = `ecoinSubmissions/${submission.id}`;
-  const payload: Record<string, unknown> = {
+  const { error } = await supabase.from('ecoin_submissions').insert({
     id: submission.id,
-    userId: submission.userId,
-    userName: submission.userName,
-    userEmail: submission.userEmail,
+    user_id: submission.userId,
+    user_name: submission.userName,
+    user_email: submission.userEmail,
     plan: submission.plan,
     amount: submission.amount,
-    receiptName: submission.receiptName,
-    status: submission.status,
-    createdAt: submission.createdAt,
-  };
-  if (submission.receiptPreviewUrl) {
-    payload.receiptPreviewUrl = submission.receiptPreviewUrl;
-  }
+    receipt_name: submission.receiptName,
+    receipt_preview_url: submission.receiptPreviewUrl ?? null,
+    status: 'pending',
+    created_at: submission.createdAt,
+  });
 
-  try {
-    await setDoc(doc(db, 'ecoinSubmissions', submission.id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to submit Ecoin payment receipt.');
   }
 }
 
 export async function getEcoinSubmissionById(
   submissionId: string
 ): Promise<EcoinSubmission | null> {
-  const path = `ecoinSubmissions/${submissionId}`;
-  try {
-    const snap = await getDoc(doc(db, 'ecoinSubmissions', submissionId));
-    return snap.exists() ? (snap.data() as EcoinSubmission) : null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+  const { data, error } = await supabase
+    .from('ecoin_submissions')
+    .select('*')
+    .eq('id', submissionId)
+    .maybeSingle();
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to check Ecoin submission status.');
   }
+  return data ? mapEcoinSubmissionRow(data as Record<string, unknown>) : null;
 }
 
 export function subscribeEcoinSubmissions(
   onData: (items: EcoinSubmission[]) => void
 ): Unsubscribe {
-  const path = 'ecoinSubmissions';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      onData(snapshot.docs.map((d) => d.data() as EcoinSubmission));
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
-  );
-}
+  let active = true;
 
-export function subscribeUserPendingEcoinSubmission(
-  userId: string,
-  onData: (pending: EcoinSubmission | null) => void
-): Unsubscribe {
-  const path = 'ecoinSubmissions';
-  const q = query(collection(db, path), where('userId', '==', userId));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const pendingItems = snapshot.docs
-        .map((d) => d.data() as EcoinSubmission)
-        .filter((item) => item.status === 'pending')
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onData(pendingItems[0] || null);
-    },
-    (error) => {
-      console.warn('Pending Ecoin subscription error:', error);
-    }
-  );
+  const load = async () => {
+    const { data, error } = await supabase
+      .from('ecoin_submissions')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (!active || error || !data) return;
+    onData(data.map((row) => mapEcoinSubmissionRow(row as Record<string, unknown>)));
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('ecoin-submissions-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'ecoin_submissions' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function getUserPendingEcoinSubmission(
   userId: string
 ): Promise<EcoinSubmission | null> {
   try {
-    const q = query(collection(db, 'ecoinSubmissions'), where('userId', '==', userId));
-    const snap = await getDocs(q);
-    const pendingItems = snap.docs
-      .map((d) => d.data() as EcoinSubmission)
-      .filter((item) => item.status === 'pending')
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return pendingItems[0] || null;
+    const { data, error } = await supabase
+      .from('ecoin_submissions')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapEcoinSubmissionRow(data as Record<string, unknown>);
   } catch {
     return null;
   }
 }
 
+export function subscribeUserPendingEcoinSubmission(
+  userId: string,
+  onData: (pending: EcoinSubmission | null) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const pending = await getUserPendingEcoinSubmission(userId);
+    if (active) onData(pending);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`ecoin-pending-${userId}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ecoin_submissions',
+        filter: `user_id=eq.${userId}`,
+      },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
 export async function approveEcoinSubmission(
   submission: EcoinSubmission
 ): Promise<string> {
-  const path = `ecoinSubmissions/${submission.id}`;
   const code = `EC-${Math.floor(100000 + Math.random() * 900000)}`;
-  try {
-    await updateDoc(doc(db, 'ecoinSubmissions', submission.id), {
-      status: 'approved',
-      ecoinCode: code,
-    });
-    if (submission.userId) {
-      await updateDoc(doc(db, 'users', submission.userId), {
-        purchasedCodes: arrayUnion(code),
-        unseenApprovedCodes: arrayUnion(code),
-      });
-    }
-    return code;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+
+  const { error: subErr } = await supabase
+    .from('ecoin_submissions')
+    .update({ status: 'approved', ecoin_code: code })
+    .eq('id', submission.id);
+
+  if (subErr) {
+    throw formatSupabaseError(subErr, 'Failed to approve Ecoin submission.');
   }
+
+  if (submission.userId) {
+    const { data: profile, error: fetchErr } = await supabase
+      .from('profiles')
+      .select('purchased_codes, unseen_approved_codes')
+      .eq('id', submission.userId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw formatSupabaseError(fetchErr, 'Approved submission, but failed to fetch user profile.');
+    }
+
+    const existingPurchased = toStringArray(
+      (profile as Record<string, unknown> | null)?.purchased_codes
+    );
+    const existingUnseen = toStringArray(
+      (profile as Record<string, unknown> | null)?.unseen_approved_codes
+    );
+
+    const nextPurchased = existingPurchased.includes(code)
+      ? existingPurchased
+      : [...existingPurchased, code];
+    const nextUnseen = existingUnseen.includes(code)
+      ? existingUnseen
+      : [...existingUnseen, code];
+
+    const { error: profileErr } = await supabase
+      .from('profiles')
+      .update({
+        purchased_codes: nextPurchased,
+        unseen_approved_codes: nextUnseen,
+      })
+      .eq('id', submission.userId);
+
+    if (profileErr) {
+      throw formatSupabaseError(profileErr, 'Approved submission, but failed to credit Ecoin code.');
+    }
+  }
+
+  return code;
 }
 
 export async function declineEcoinSubmission(submissionId: string): Promise<void> {
-  const path = `ecoinSubmissions/${submissionId}`;
-  try {
-    await updateDoc(doc(db, 'ecoinSubmissions', submissionId), {
-      status: 'declined',
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const { error } = await supabase
+    .from('ecoin_submissions')
+    .update({ status: 'declined' })
+    .eq('id', submissionId);
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to decline Ecoin submission.');
   }
 }
 
@@ -909,152 +1363,192 @@ export async function declineEcoinSubmission(submissionId: string): Promise<void
 export async function addUpgradeSubmission(
   submission: UpgradeSubmission
 ): Promise<void> {
-  const path = `upgradeSubmissions/${submission.id}`;
-  const payload: Record<string, unknown> = {
+  const { error } = await supabase.from('upgrade_submissions').insert({
     id: submission.id,
-    userId: submission.userId,
-    userName: submission.userName,
-    userEmail: submission.userEmail,
+    user_id: submission.userId,
+    user_name: submission.userName,
+    user_email: submission.userEmail,
     tier: submission.tier,
     amount: submission.amount,
-    receiptName: submission.receiptName,
-    status: submission.status,
-    createdAt: submission.createdAt,
-  };
-  if (submission.receiptPreviewUrl) {
-    payload.receiptPreviewUrl = submission.receiptPreviewUrl;
-  }
+    receipt_name: submission.receiptName,
+    receipt_preview_url: submission.receiptPreviewUrl ?? null,
+    status: 'pending',
+    created_at: submission.createdAt,
+  });
 
-  try {
-    await setDoc(doc(db, 'upgradeSubmissions', submission.id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to submit upgrade payment receipt.');
   }
 }
 
 export async function getUpgradeSubmissionById(
   submissionId: string
 ): Promise<UpgradeSubmission | null> {
-  const path = `upgradeSubmissions/${submissionId}`;
-  try {
-    const snap = await getDoc(doc(db, 'upgradeSubmissions', submissionId));
-    return snap.exists() ? (snap.data() as UpgradeSubmission) : null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+  const { data, error } = await supabase
+    .from('upgrade_submissions')
+    .select('*')
+    .eq('id', submissionId)
+    .maybeSingle();
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to check upgrade submission status.');
   }
+  return data ? mapUpgradeSubmissionRow(data as Record<string, unknown>) : null;
 }
 
 export function subscribeUpgradeSubmissions(
   onData: (items: UpgradeSubmission[]) => void
 ): Unsubscribe {
-  const path = 'upgradeSubmissions';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      onData(snapshot.docs.map((d) => d.data() as UpgradeSubmission));
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
-  );
-}
+  let active = true;
 
-export function subscribeUserPendingUpgradeSubmission(
-  userId: string,
-  onData: (pending: UpgradeSubmission | null) => void
-): Unsubscribe {
-  const path = 'upgradeSubmissions';
-  const q = query(collection(db, path), where('userId', '==', userId));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const pendingItems = snapshot.docs
-        .map((d) => d.data() as UpgradeSubmission)
-        .filter((item) => item.status === 'pending')
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onData(pendingItems[0] || null);
-    },
-    (error) => {
-      console.warn('Pending Upgrade subscription error:', error);
-    }
-  );
+  const load = async () => {
+    const { data, error } = await supabase
+      .from('upgrade_submissions')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (!active || error || !data) return;
+    onData(data.map((row) => mapUpgradeSubmissionRow(row as Record<string, unknown>)));
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('upgrade-submissions-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'upgrade_submissions' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function getUserPendingUpgradeSubmission(
   userId: string
 ): Promise<UpgradeSubmission | null> {
   try {
-    const q = query(collection(db, 'upgradeSubmissions'), where('userId', '==', userId));
-    const snap = await getDocs(q);
-    const pendingItems = snap.docs
-      .map((d) => d.data() as UpgradeSubmission)
-      .filter((item) => item.status === 'pending')
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return pendingItems[0] || null;
+    const { data, error } = await supabase
+      .from('upgrade_submissions')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapUpgradeSubmissionRow(data as Record<string, unknown>);
   } catch {
     return null;
   }
 }
 
+export function subscribeUserPendingUpgradeSubmission(
+  userId: string,
+  onData: (pending: UpgradeSubmission | null) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const pending = await getUserPendingUpgradeSubmission(userId);
+    if (active) onData(pending);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`upgrade-pending-${userId}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'upgrade_submissions',
+        filter: `user_id=eq.${userId}`,
+      },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
 export async function approveUpgradeSubmission(
   submission: UpgradeSubmission
 ): Promise<'Silver' | 'Gold VIP'> {
-  const path = `upgradeSubmissions/${submission.id}`;
-  try {
-    await updateDoc(doc(db, 'upgradeSubmissions', submission.id), {
-      status: 'approved',
-    });
-    if (submission.userId) {
-      await updateDoc(doc(db, 'users', submission.userId), {
-        accountTier: submission.tier,
-      });
-    }
-    return submission.tier;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const { error: subErr } = await supabase
+    .from('upgrade_submissions')
+    .update({ status: 'approved' })
+    .eq('id', submission.id);
+
+  if (subErr) {
+    throw formatSupabaseError(subErr, 'Failed to approve upgrade submission.');
   }
+
+  if (submission.userId) {
+    const { error: profileErr } = await supabase
+      .from('profiles')
+      .update({ account_tier: submission.tier })
+      .eq('id', submission.userId);
+
+    if (profileErr) {
+      throw formatSupabaseError(profileErr, 'Approved submission, but failed to update user tier.');
+    }
+  }
+
+  return submission.tier;
 }
 
 export async function declineUpgradeSubmission(submissionId: string): Promise<void> {
-  const path = `upgradeSubmissions/${submissionId}`;
-  try {
-    await updateDoc(doc(db, 'upgradeSubmissions', submissionId), {
-      status: 'declined',
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const { error } = await supabase
+    .from('upgrade_submissions')
+    .update({ status: 'declined' })
+    .eq('id', submissionId);
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to decline upgrade submission.');
   }
 }
 
-// ==================== REGISTERED USER AMOUNTS (AMOUNTS ONLY, NO PII) ====================
+// ==================== REGISTERED USER AMOUNTS (ADMIN VIEW) ====================
 
 export async function getRegisteredUserAmounts(): Promise<{
   totalUsers: number;
   totalBalance: number;
   users: RegisteredUserAmount[];
 }> {
-  const path = 'users';
-  try {
-    const snap = await getDocs(collection(db, path));
-    const users: RegisteredUserAmount[] = snap.docs.map((d, index) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        name: typeof data.name === 'string' ? data.name : `Member #${index + 1}`,
-        balance: typeof data.balance === 'number' ? data.balance : 0,
-        isBanned: Boolean(data.isBanned),
-      };
-    });
-    const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);
-    return {
-      totalUsers: users.length,
-      totalBalance,
-      users,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, name, balance, is_banned')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to load registered users.');
   }
+
+  const users: RegisteredUserAmount[] = (data || []).map((row, index) => ({
+    id: String(row.id),
+    name: typeof row.name === 'string' && row.name.trim() ? row.name : `Member #${index + 1}`,
+    balance: toSafeNumber(row.balance, 0),
+    isBanned: Boolean(row.is_banned),
+  }));
+
+  const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);
+  return {
+    totalUsers: users.length,
+    totalBalance,
+    users,
+  };
 }
 
 export function subscribeRegisteredUserAmounts(
@@ -1064,103 +1558,114 @@ export function subscribeRegisteredUserAmounts(
     users: RegisteredUserAmount[];
   }) => void
 ): Unsubscribe {
-  const path = 'users';
-  return onSnapshot(
-    collection(db, path),
-    (snapshot) => {
-      const users: RegisteredUserAmount[] = snapshot.docs.map((d, index) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: typeof data.name === 'string' ? data.name : `Member #${index + 1}`,
-          balance: typeof data.balance === 'number' ? data.balance : 0,
-          isBanned: Boolean(data.isBanned),
-        };
-      });
-      const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);
-      onData({
-        totalUsers: users.length,
-        totalBalance,
-        users,
-      });
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+  let active = true;
+
+  const load = async () => {
+    try {
+      const summary = await getRegisteredUserAmounts();
+      if (active) onData(summary);
+    } catch {
+      // Ignore quietly if non-admin or offline
     }
-  );
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('profiles-summary-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'profiles' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 // ==================== SUPPORT CHAT THREADS ====================
-
-function mapSupportThread(userId: string, data: Record<string, unknown>): SupportThread {
-  const rawMessages = Array.isArray(data.messages) ? data.messages : [];
-  const messages: SupportMessage[] = rawMessages
-    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-    .map((m, idx) => ({
-      id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
-      sender: m.sender === 'admin' ? 'admin' : 'user',
-      text: typeof m.text === 'string' ? m.text : '',
-      createdAt:
-        typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
-    }));
-
-  const lastMessage = messages[messages.length - 1];
-  const awaitingAdminReply =
-    typeof data.awaitingAdminReply === 'boolean'
-      ? data.awaitingAdminReply
-      : lastMessage?.sender === 'user';
-
-  return {
-    userId,
-    userName: typeof data.userName === 'string' ? data.userName : 'User',
-    userEmail: typeof data.userEmail === 'string' ? data.userEmail : '',
-    messages,
-    awaitingAdminReply,
-    lastMessageAt:
-      typeof data.lastMessageAt === 'string'
-        ? data.lastMessageAt
-        : lastMessage?.createdAt || new Date().toISOString(),
-  };
-}
 
 export function subscribeUserSupportThread(
   userId: string,
   onData: (thread: SupportThread | null) => void
 ): Unsubscribe {
-  const path = `supportThreads/${userId}`;
-  return onSnapshot(
-    doc(db, 'supportThreads', userId),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
+  let active = true;
+
+  const load = async () => {
+    const { data, error } = await supabase
+      .from('support_threads')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!active || error) return;
+    onData(data ? mapSupportThreadRow(data as Record<string, unknown>) : null);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`support-user-${userId}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'support_threads',
+        filter: `user_id=eq.${userId}`,
+      },
+      (payload) => {
+        if (!active) return;
+        if (payload.new && typeof payload.new === 'object' && 'user_id' in payload.new) {
+          onData(mapSupportThreadRow(payload.new as Record<string, unknown>));
+        } else {
+          void load();
+        }
       }
-      onData(mapSupportThread(userId, snap.data() as Record<string, unknown>));
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  );
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export function subscribeAllSupportThreads(
   onData: (threads: SupportThread[]) => void
 ): Unsubscribe {
-  const path = 'supportThreads';
-  const q = query(collection(db, path), orderBy('lastMessageAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      onData(
-        snapshot.docs.map((d) =>
-          mapSupportThread(d.id, d.data() as Record<string, unknown>)
-        )
-      );
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
-  );
+  let active = true;
+
+  const load = async () => {
+    const { data, error } = await supabase
+      .from('support_threads')
+      .select('*')
+      .order('last_message_at', { ascending: false });
+    if (!active || error || !data) return;
+    onData(data.map((row) => mapSupportThreadRow(row as Record<string, unknown>)));
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('support-threads-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'support_threads' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export async function sendUserSupportMessage(
@@ -1171,48 +1676,59 @@ export async function sendUserSupportMessage(
 ): Promise<void> {
   const trimmed = text.trim();
   if (!trimmed) return;
-  const path = `supportThreads/${userId}`;
-  const ref = doc(db, 'supportThreads', userId);
-  try {
-    const snap = await getDoc(ref);
-    const now = new Date().toISOString();
-    const newMessage: SupportMessage = {
-      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      sender: 'user',
-      text: trimmed,
-      createdAt: now,
-    };
 
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        userId,
-        userName: userName.trim() || 'User',
-        userEmail: userEmail.trim().toLowerCase(),
-        messages: [newMessage],
-        awaitingAdminReply: true,
-        lastMessageAt: now,
-      });
-      return;
-    }
+  const { data: existingRow, error: fetchErr } = await supabase
+    .from('support_threads')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
 
-    const existing = mapSupportThread(userId, snap.data() as Record<string, unknown>);
-    const lastMessage = existing.messages[existing.messages.length - 1];
-    if (existing.awaitingAdminReply || lastMessage?.sender === 'user') {
-      throw new Error('AWAITING_SUPPORT_REPLY');
-    }
+  if (fetchErr) {
+    throw formatSupabaseError(fetchErr, 'Failed to load support conversation.');
+  }
 
-    await updateDoc(ref, {
-      userName: userName.trim() || existing.userName,
-      userEmail: userEmail.trim().toLowerCase() || existing.userEmail,
-      messages: [...existing.messages, newMessage],
-      awaitingAdminReply: true,
-      lastMessageAt: now,
+  const now = new Date().toISOString();
+  const newMessage: SupportMessage = {
+    id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    sender: 'user',
+    text: trimmed,
+    createdAt: now,
+  };
+
+  if (!existingRow) {
+    const { error: insertErr } = await supabase.from('support_threads').insert({
+      user_id: userId,
+      user_name: userName.trim() || 'User',
+      user_email: userEmail.trim().toLowerCase(),
+      messages: [newMessage],
+      awaiting_admin_reply: true,
+      last_message_at: now,
     });
-  } catch (error) {
-    if (error instanceof Error && error.message === 'AWAITING_SUPPORT_REPLY') {
-      throw error;
+    if (insertErr) {
+      throw formatSupabaseError(insertErr, 'Failed to send support message.');
     }
-    handleFirestoreError(error, OperationType.WRITE, path);
+    return;
+  }
+
+  const existing = mapSupportThreadRow(existingRow as Record<string, unknown>);
+  const lastMessage = existing.messages[existing.messages.length - 1];
+  if (existing.awaitingAdminReply || lastMessage?.sender === 'user') {
+    throw new Error('AWAITING_SUPPORT_REPLY');
+  }
+
+  const { error: updateErr } = await supabase
+    .from('support_threads')
+    .update({
+      user_name: userName.trim() || existing.userName,
+      user_email: userEmail.trim().toLowerCase() || existing.userEmail,
+      messages: [...existing.messages, newMessage],
+      awaiting_admin_reply: true,
+      last_message_at: now,
+    })
+    .eq('user_id', userId);
+
+  if (updateErr) {
+    throw formatSupabaseError(updateErr, 'Failed to send support message.');
   }
 }
 
@@ -1222,26 +1738,37 @@ export async function sendAdminSupportReply(
 ): Promise<void> {
   const trimmed = text.trim();
   if (!trimmed) return;
-  const path = `supportThreads/${userId}`;
-  const ref = doc(db, 'supportThreads', userId);
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return;
-    const existing = mapSupportThread(userId, snap.data() as Record<string, unknown>);
-    const now = new Date().toISOString();
-    const replyMessage: SupportMessage = {
-      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      sender: 'admin',
-      text: trimmed,
-      createdAt: now,
-    };
 
-    await updateDoc(ref, {
+  const { data: existingRow, error: fetchErr } = await supabase
+    .from('support_threads')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw formatSupabaseError(fetchErr, 'Failed to load support thread.');
+  }
+  if (!existingRow) return;
+
+  const existing = mapSupportThreadRow(existingRow as Record<string, unknown>);
+  const now = new Date().toISOString();
+  const replyMessage: SupportMessage = {
+    id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    sender: 'admin',
+    text: trimmed,
+    createdAt: now,
+  };
+
+  const { error: updateErr } = await supabase
+    .from('support_threads')
+    .update({
       messages: [...existing.messages, replyMessage],
-      awaitingAdminReply: false,
-      lastMessageAt: now,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+      awaiting_admin_reply: false,
+      last_message_at: now,
+    })
+    .eq('user_id', userId);
+
+  if (updateErr) {
+    throw formatSupabaseError(updateErr, 'Failed to send support reply.');
   }
 }
