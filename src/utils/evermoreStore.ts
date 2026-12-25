@@ -722,6 +722,56 @@ export async function checkIsCurrentUserAdmin(): Promise<{
   };
 }
 
+export async function verifyAdminAccessKey(
+  rawKey: string
+): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = rawKey.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Please enter the admin access key.' };
+  }
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.user) {
+    return { ok: false, error: 'Please sign in to your account first.' };
+  }
+
+  const { data, error } = await supabase.rpc('verify_evermore_admin_key', {
+    p_key: trimmed,
+  });
+
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    const msg = error.message || '';
+    if (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      msg.toLowerCase().includes('could not find the function') ||
+      msg.toLowerCase().includes('does not exist')
+    ) {
+      return {
+        ok: false,
+        error:
+          'Admin verification SQL is not installed in Supabase yet. Run the admin auth SQL in Supabase SQL Editor first.',
+      };
+    }
+    if (msg.toLowerCase().includes('too many failed attempts')) {
+      return { ok: false, error: msg };
+    }
+    return {
+      ok: false,
+      error: formatSupabaseError(error, 'Could not verify admin key.').message,
+    };
+  }
+
+  if (data === true) {
+    return { ok: true };
+  }
+
+  return { ok: false, error: 'Invalid key.' };
+}
+
 export async function setUserBanStatus(
   uid: string,
   isBanned: boolean,

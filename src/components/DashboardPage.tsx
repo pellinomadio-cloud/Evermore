@@ -86,6 +86,7 @@ import {
   TransactionEntry,
   updateUserWallet,
   UpgradeSubmission,
+  verifyAdminAccessKey,
 } from '../utils/evermoreStore';
 
 interface DashboardPageProps {
@@ -338,6 +339,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [showKeyPrompt, setShowKeyPrompt] = useState(false);
   const [accessKeyInput, setAccessKeyInput] = useState('');
   const [accessKeyError, setAccessKeyError] = useState('');
+  const [isVerifyingAccessKey, setIsVerifyingAccessKey] = useState(false);
   const [balance, setBalance] = useState<number>(
     initialCachedWallet?.balance ?? user.balance ?? 0
   );
@@ -1527,15 +1529,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  const handleAccessKeySubmit = (e: React.FormEvent) => {
+  const handleAccessKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (accessKeyInput.trim() === 'MIKE999') {
-      setShowKeyPrompt(false);
-      setAccessKeyInput('');
-      setAccessKeyError('');
-      onOpenAdminDashboard();
-    } else {
-      setAccessKeyError('Invalid key.');
+    if (isVerifyingAccessKey) return;
+    setIsVerifyingAccessKey(true);
+    setAccessKeyError('');
+    try {
+      const result = await verifyAdminAccessKey(accessKeyInput);
+      if (result.ok) {
+        setShowKeyPrompt(false);
+        setAccessKeyInput('');
+        setAccessKeyError('');
+        onOpenAdminDashboard();
+      } else {
+        setAccessKeyError(result.error || 'Invalid key.');
+      }
+    } catch {
+      setAccessKeyError('Could not verify key. Check your internet connection.');
+    } finally {
+      setIsVerifyingAccessKey(false);
     }
   };
 
@@ -4795,9 +4807,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               />
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
+                disabled={isVerifyingAccessKey}
+                className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white font-bold text-xs cursor-pointer"
               >
-                Continue
+                {isVerifyingAccessKey ? 'Verifying...' : 'Continue'}
               </button>
             </form>
           </div>

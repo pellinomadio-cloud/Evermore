@@ -138,12 +138,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleManualRefresh = async () => {
     try {
-      const [bank, prices, links, summary] = await Promise.all([
+      const [adminCheck, bank, prices, links, summary] = await Promise.all([
+        checkIsCurrentUserAdmin(),
         getCompanyBankDetails(),
         getEcoinPrices(),
         getCommunityLinks(),
         getRegisteredUserAmounts(),
       ]);
+      setAdminAccessState({
+        checked: true,
+        isAdmin: adminCheck.isAdmin,
+        email: adminCheck.email,
+      });
       setBankDetails(bank);
       setEcoinPriceInputs({
         standardPrice: String(prices.standardPrice),

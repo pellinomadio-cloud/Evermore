@@ -122,11 +122,17 @@ stable
 security definer
 set search_path = public
 as $$
-  select coalesce(
-    (select is_admin from public.profiles where id = auth.uid()),
-    false
+  select exists (
+    select 1
+    from public.profiles
+    where id = auth.uid()
+      and is_admin = true
+      and is_banned = false
   );
 $$;
+
+revoke all on function public.is_evermore_admin() from public;
+grant execute on function public.is_evermore_admin() to authenticated;
 
 -- Deterministic short referral code generator for new auth users
 create or replace function public.generate_evermore_referral_code(p_uid uuid)
@@ -331,10 +337,17 @@ alter table public.support_threads enable row level security;
 
 -- PROFILES policies
 drop policy if exists "Users can view own profile or admin can view all" on public.profiles;
-create policy "Users can view own profile or admin can view all"
+drop policy if exists "Users can view own profile" on public.profiles;
+create policy "Users can view own profile"
   on public.profiles for select
   to authenticated
-  using (auth.uid() = id or public.is_evermore_admin());
+  using (auth.uid() = id);
+
+drop policy if exists "Admins can view all profiles" on public.profiles;
+create policy "Admins can view all profiles"
+  on public.profiles for select
+  to authenticated
+  using (public.is_evermore_admin());
 
 drop policy if exists "Users can insert own profile" on public.profiles;
 create policy "Users can insert own profile"
@@ -348,18 +361,30 @@ create policy "Users can insert own profile"
   );
 
 drop policy if exists "Users can update own profile or admin can update any" on public.profiles;
-create policy "Users can update own profile or admin can update any"
+drop policy if exists "Users can update own profile" on public.profiles;
+create policy "Users can update own profile"
   on public.profiles for update
   to authenticated
-  using (auth.uid() = id or public.is_evermore_admin())
-  with check (auth.uid() = id or public.is_evermore_admin());
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
 
--- APP CONFIG policies
+drop policy if exists "Admins can update any profile" on public.profiles;
+create policy "Admins can update any profile"
+  on public.profiles for update
+  to authenticated
+  using (public.is_evermore_admin())
+  with check (public.is_evermore_admin());
+
+-- APP CONFIG policies (explicit key allowlist for normal users; never USING (true))
 drop policy if exists "Authenticated users can read app config" on public.app_config;
-create policy "Authenticated users can read app config"
+drop policy if exists "Authenticated users can read public app config" on public.app_config;
+create policy "Authenticated users can read public app config"
   on public.app_config for select
   to authenticated
-  using (true);
+  using (
+    auth.uid() is not null
+    and key in ('company_bank', 'ecoin_prices', 'community_links')
+  );
 
 drop policy if exists "Admins can manage app config" on public.app_config;
 create policy "Admins can manage app config"
@@ -370,16 +395,27 @@ create policy "Admins can manage app config"
 
 -- ECOIN SUBMISSIONS policies
 drop policy if exists "Users read own ecoin submissions or admin reads all" on public.ecoin_submissions;
-create policy "Users read own ecoin submissions or admin reads all"
+drop policy if exists "Users can view own ecoin submissions" on public.ecoin_submissions;
+create policy "Users can view own ecoin submissions"
   on public.ecoin_submissions for select
   to authenticated
-  using (auth.uid() = user_id or public.is_evermore_admin());
+  using (auth.uid() = user_id);
+
+drop policy if exists "Admins can view all ecoin submissions" on public.ecoin_submissions;
+create policy "Admins can view all ecoin submissions"
+  on public.ecoin_submissions for select
+  to authenticated
+  using (public.is_evermore_admin());
 
 drop policy if exists "Users create own pending ecoin submissions" on public.ecoin_submissions;
 create policy "Users create own pending ecoin submissions"
   on public.ecoin_submissions for insert
   to authenticated
-  with check (auth.uid() = user_id and status = 'pending');
+  with check (
+    auth.uid() = user_id
+    and status = 'pending'
+    and ecoin_code is null
+  );
 
 drop policy if exists "Admins update ecoin submissions" on public.ecoin_submissions;
 create policy "Admins update ecoin submissions"
@@ -390,16 +426,26 @@ create policy "Admins update ecoin submissions"
 
 -- UPGRADE SUBMISSIONS policies
 drop policy if exists "Users read own upgrade submissions or admin reads all" on public.upgrade_submissions;
-create policy "Users read own upgrade submissions or admin reads all"
+drop policy if exists "Users can view own upgrade submissions" on public.upgrade_submissions;
+create policy "Users can view own upgrade submissions"
   on public.upgrade_submissions for select
   to authenticated
-  using (auth.uid() = user_id or public.is_evermore_admin());
+  using (auth.uid() = user_id);
+
+drop policy if exists "Admins can view all upgrade submissions" on public.upgrade_submissions;
+create policy "Admins can view all upgrade submissions"
+  on public.upgrade_submissions for select
+  to authenticated
+  using (public.is_evermore_admin());
 
 drop policy if exists "Users create own pending upgrade submissions" on public.upgrade_submissions;
 create policy "Users create own pending upgrade submissions"
   on public.upgrade_submissions for insert
   to authenticated
-  with check (auth.uid() = user_id and status = 'pending');
+  with check (
+    auth.uid() = user_id
+    and status = 'pending'
+  );
 
 drop policy if exists "Admins update upgrade submissions" on public.upgrade_submissions;
 create policy "Admins update upgrade submissions"
@@ -410,10 +456,17 @@ create policy "Admins update upgrade submissions"
 
 -- SUPPORT THREADS policies
 drop policy if exists "Users read own support thread or admin reads all" on public.support_threads;
-create policy "Users read own support thread or admin reads all"
+drop policy if exists "Users can view own support thread" on public.support_threads;
+create policy "Users can view own support thread"
   on public.support_threads for select
   to authenticated
-  using (auth.uid() = user_id or public.is_evermore_admin());
+  using (auth.uid() = user_id);
+
+drop policy if exists "Admins can view all support threads" on public.support_threads;
+create policy "Admins can view all support threads"
+  on public.support_threads for select
+  to authenticated
+  using (public.is_evermore_admin());
 
 drop policy if exists "Users insert own support thread" on public.support_threads;
 create policy "Users insert own support thread"
@@ -422,11 +475,19 @@ create policy "Users insert own support thread"
   with check (auth.uid() = user_id);
 
 drop policy if exists "Users update own support thread or admin updates any" on public.support_threads;
-create policy "Users update own support thread or admin updates any"
+drop policy if exists "Users can update own support thread" on public.support_threads;
+create policy "Users can update own support thread"
   on public.support_threads for update
   to authenticated
-  using (auth.uid() = user_id or public.is_evermore_admin())
-  with check (auth.uid() = user_id or public.is_evermore_admin());
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Admins can update any support thread" on public.support_threads;
+create policy "Admins can update any support thread"
+  on public.support_threads for update
+  to authenticated
+  using (public.is_evermore_admin())
+  with check (public.is_evermore_admin());
 
 -- ============================================================================
 -- ENABLE REALTIME FOR LIVE SYNC
@@ -472,10 +533,136 @@ end
 $$;
 
 -- ============================================================================
--- OPTIONAL: GRANT ADMIN ACCESS TO YOUR ACCOUNT AFTER REGISTERING
--- Replace the email below with your own registered EverMore email and run once:
---
--- update public.profiles
--- set is_admin = true
--- where lower(email) = lower('your-admin-email@example.com');
+-- SECURE SERVER-SIDE ADMIN PASSWORD VERIFICATION (CONNECTS ADMIN KEY TO RLS)
 -- ============================================================================
+
+create extension if not exists pgcrypto;
+
+create table if not exists public.admin_secrets (
+  id integer primary key check (id = 1),
+  key_hash text not null,
+  failed_attempts integer not null default 0,
+  locked_until timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+-- Enable RLS with ZERO client policies so no anon/authenticated user can read or write hashes
+alter table public.admin_secrets enable row level security;
+revoke all on table public.admin_secrets from anon, authenticated, public;
+
+do $$
+begin
+  perform set_config('search_path', 'public, extensions', true);
+  insert into public.admin_secrets (id, key_hash)
+  values (1, crypt('MIKE999', gen_salt('bf')))
+  on conflict (id) do update
+    set key_hash = excluded.key_hash,
+        failed_attempts = 0,
+        locked_until = null,
+        updated_at = now();
+end
+$$;
+
+create or replace function public.verify_evermore_admin_key(p_key text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_clean text := trim(coalesce(p_key, ''));
+  v_secret record;
+  v_auth_user record;
+  v_is_banned boolean;
+  v_next_attempts integer;
+begin
+  if v_uid is null or v_clean = '' then
+    return false;
+  end if;
+
+  select is_banned into v_is_banned
+  from public.profiles
+  where id = v_uid;
+
+  if coalesce(v_is_banned, false) then
+    return false;
+  end if;
+
+  select key_hash, failed_attempts, locked_until
+  into v_secret
+  from public.admin_secrets
+  where id = 1
+  for update;
+
+  if not found then
+    return false;
+  end if;
+
+  if v_secret.locked_until is not null and v_secret.locked_until > now() then
+    raise exception 'Too many failed attempts. Please wait 5 minutes and try again.';
+  end if;
+
+  if crypt(v_clean, v_secret.key_hash) = v_secret.key_hash then
+    update public.admin_secrets
+    set failed_attempts = 0,
+        locked_until = null,
+        updated_at = now()
+    where id = 1;
+
+    perform set_config('app.bypass_profile_guard', 'on', true);
+
+    update public.profiles
+    set is_admin = true
+    where id = v_uid;
+
+    if not found then
+      select id, email, raw_user_meta_data, created_at
+      into v_auth_user
+      from auth.users
+      where id = v_uid;
+
+      if found then
+        insert into public.profiles (id, name, email, referral_code, is_admin, created_at)
+        values (
+          v_auth_user.id,
+          coalesce(
+            nullif(trim(coalesce(v_auth_user.raw_user_meta_data ->> 'full_name', '')), ''),
+            nullif(split_part(lower(coalesce(v_auth_user.email, '')), '@', 1), ''),
+            'User'
+          ),
+          lower(coalesce(v_auth_user.email, '')),
+          public.generate_evermore_referral_code(v_auth_user.id),
+          true,
+          coalesce(v_auth_user.created_at, now())
+        )
+        on conflict (id) do update set is_admin = true;
+      end if;
+    end if;
+
+    return true;
+  end if;
+
+  v_next_attempts := coalesce(v_secret.failed_attempts, 0) + 1;
+  if v_next_attempts >= 5 then
+    update public.admin_secrets
+    set failed_attempts = 0,
+        locked_until = now() + interval '5 minutes',
+        updated_at = now()
+    where id = 1;
+  else
+    update public.admin_secrets
+    set failed_attempts = v_next_attempts,
+        updated_at = now()
+    where id = 1;
+  end if;
+
+  return false;
+end;
+$$;
+
+revoke all on function public.verify_evermore_admin_key(text) from public;
+grant execute on function public.verify_evermore_admin_key(text) to authenticated;
+
+notify pgrst, 'reload schema';
+
