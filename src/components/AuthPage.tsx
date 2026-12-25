@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -35,40 +35,96 @@ interface AuthPageProps {
   onSuccess: (user: UserAccount) => void;
 }
 
-function mapSupabaseAuthError(err: unknown): string {
+interface MappedAuthError {
+  message: string;
+  cooldownSeconds?: number;
+}
+
+function mapSupabaseAuthError(err: unknown): MappedAuthError {
   const rawMessage =
     err instanceof Error
       ? err.message
       : err && typeof err === 'object' && 'message' in err
         ? String((err as { message?: unknown }).message ?? '')
         : '';
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status ?? 0)
+      : 0;
   const msg = rawMessage.toLowerCase();
 
   if (msg.includes('user already registered') || msg.includes('already been registered')) {
-    return 'An account with this email already exists. Please login instead.';
+    return {
+      message: 'An account with this email already exists. Please login instead.',
+    };
   }
   if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
-    return 'Invalid email or 4-digit password. Please check and try again.';
+    return {
+      message: 'Invalid email or 4-digit password. Please check and try again.',
+    };
   }
   if (msg.includes('email not confirmed')) {
-    return 'Please confirm your email address using the link sent to your inbox before logging in.';
+    return {
+      message:
+        'Please confirm your email address using the link sent to your inbox before logging in.',
+    };
   }
   if (msg.includes('email logins are disabled') || msg.includes('signups not allowed')) {
-    return 'Email/Password sign-in is disabled in your Supabase Auth settings.';
+    return {
+      message: 'Email/Password sign-in is disabled in your Supabase Auth settings.',
+    };
   }
-  if (msg.includes('rate limit') || msg.includes('too many requests')) {
-    return 'Too many attempts. Please wait a moment and try again.';
+  if (
+    code === 'over_email_send_rate_limit' ||
+    msg.includes('email rate limit')
+  ) {
+    return {
+      message:
+        'Too many verification emails have been sent recently. Please wait a few minutes and try again, or log in if you already registered.',
+      cooldownSeconds: 60,
+    };
+  }
+  if (
+    status === 429 ||
+    code === 'over_request_rate_limit' ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('for security purposes')
+  ) {
+    const matchSecs = msg.match(/after\s+(\d+)\s+second/);
+    const waitSecs = matchSecs ? Math.min(300, Math.max(15, Number(matchSecs[1]))) : 60;
+    return {
+      message: `Too many requests right now. Please wait ${waitSecs} seconds before trying again.`,
+      cooldownSeconds: waitSecs,
+    };
   }
   if (msg.includes('failed to fetch') || msg.includes('network')) {
-    return 'Network error. Please check your internet connection.';
+    return {
+      message: 'Network error. Please check your internet connection.',
+    };
   }
-  if (msg.includes('relation "public.profiles" does not exist') || msg.includes('could not find the table')) {
-    return 'Database tables are not set up yet. Please run the EverMore SQL script in your Supabase SQL Editor.';
+  if (
+    msg.includes('relation "public.profiles" does not exist') ||
+    msg.includes('could not find the table')
+  ) {
+    return {
+      message:
+        'Database tables are not set up yet. Please run the EverMore SQL script in your Supabase SQL Editor.',
+    };
   }
   if (msg.includes('row-level security') || msg.includes('permission denied')) {
-    return 'Database permissions need setup. Please run the EverMore RLS SQL policies in your Supabase SQL Editor.';
+    return {
+      message:
+        'Database permissions need setup. Please run the EverMore RLS SQL policies in your Supabase SQL Editor.',
+    };
   }
-  return rawMessage || 'Authentication failed. Please try again.';
+  return {
+    message: rawMessage || 'Authentication failed. Please try again.',
+  };
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
@@ -87,6 +143,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const submitLockRef = useRef(false);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setTimeout(() => {
+      setCooldownSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
@@ -97,7 +163,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (submitLockRef.current || isSubmitting || cooldownSeconds > 0) return;
     setError('');
     setInfoMessage('');
 
@@ -118,6 +184,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
+      submitLockRef.current = true;
       setIsSubmitting(true);
       setRegistrationState(true, trimmedName);
       try {
@@ -171,9 +238,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         });
       } catch (err) {
         setRegistrationState(false);
-        setError(mapSupabaseAuthError(err));
+        const mapped = mapSupabaseAuthError(err);
+        setError(mapped.message);
+        if (mapped.cooldownSeconds) {
+          setCooldownSeconds(mapped.cooldownSeconds);
+        }
       } finally {
         setRegistrationState(false);
+        submitLockRef.current = false;
         setIsSubmitting(false);
       }
     } else {
@@ -186,6 +258,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
+      submitLockRef.current = true;
       setIsSubmitting(true);
       try {
         const { data, error: signInErr } = await supabase.auth.signInWithPassword({
@@ -229,8 +302,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           createdAt: wallet.createdAt,
         });
       } catch (err) {
-        setError(mapSupabaseAuthError(err));
+        const mapped = mapSupabaseAuthError(err);
+        setError(mapped.message);
+        if (mapped.cooldownSeconds) {
+          setCooldownSeconds(mapped.cooldownSeconds);
+        }
       } finally {
+        submitLockRef.current = false;
         setIsSubmitting(false);
       }
     }
@@ -411,7 +489,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || cooldownSeconds > 0}
               className="w-full py-2.5 px-5 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] disabled:opacity-70 text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] transition-all cursor-pointer mt-1 inline-flex items-center justify-center gap-2"
             >
               {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -420,6 +498,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   ? mode === 'register'
                     ? 'Creating Account...'
                     : 'Logging In...'
+                  : cooldownSeconds > 0
+                  ? `Please wait ${cooldownSeconds}s...`
                   : mode === 'register'
                   ? 'Create Account'
                   : 'Login'}
@@ -437,6 +517,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     setMode('login');
                     setError('');
                     setInfoMessage('');
+                    setCooldownSeconds(0);
                   }}
                   className="font-bold text-[#7c3aed] dark:text-[#c084fc] hover:underline cursor-pointer"
                 >
