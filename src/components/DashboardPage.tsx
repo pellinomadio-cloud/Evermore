@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Flame,
   Gift,
   Headphones,
@@ -480,6 +481,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [isLoadingPaymentPage, setIsLoadingPaymentPage] = useState(false);
   const [paymentProofFile, setPaymentProofFile] = useState<string | null>(null);
   const [paymentProofPreview, setPaymentProofPreview] = useState<string | undefined>(undefined);
+  const [paymentProofLocalUrl, setPaymentProofLocalUrl] = useState<string | null>(null);
+  const [paymentProofMeta, setPaymentProofMeta] = useState<{
+    size: number;
+    isPdf: boolean;
+  } | null>(null);
+  const ecoinFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeSubmissionId, setActiveSubmissionId] = useState<string | null>(null);
   const [paymentApprovalStatus, setPaymentApprovalStatus] = useState<
     'idle' | 'pending' | 'approved' | 'declined'
@@ -497,10 +504,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [isLoadingUpgradePayment, setIsLoadingUpgradePayment] = useState(false);
   const [upgradeProofFile, setUpgradeProofFile] = useState<string | null>(null);
   const [upgradeProofPreview, setUpgradeProofPreview] = useState<string | undefined>(undefined);
+  const [upgradeProofLocalUrl, setUpgradeProofLocalUrl] = useState<string | null>(null);
+  const [upgradeProofMeta, setUpgradeProofMeta] = useState<{
+    size: number;
+    isPdf: boolean;
+  } | null>(null);
+  const upgradeFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeUpgradeSubId, setActiveUpgradeSubId] = useState<string | null>(null);
   const [upgradeApprovalStatus, setUpgradeApprovalStatus] = useState<
     'idle' | 'pending' | 'approved' | 'declined'
   >('idle');
+
+  useEffect(() => {
+    return () => {
+      if (paymentProofLocalUrl) URL.revokeObjectURL(paymentProofLocalUrl);
+    };
+  }, [paymentProofLocalUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (upgradeProofLocalUrl) URL.revokeObjectURL(upgradeProofLocalUrl);
+    };
+  }, [upgradeProofLocalUrl]);
 
   // Pending upload locks, ban status, and online connectivity state
   const [pendingEcoinSub, setPendingEcoinSub] = useState<EcoinSubmission | null>(null);
@@ -1320,6 +1345,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setIsLoadingPaymentPage(true);
     setPaymentProofFile(null);
     setPaymentProofPreview(undefined);
+    setPaymentProofLocalUrl(null);
+    setPaymentProofMeta(null);
+    if (ecoinFileInputRef.current) ecoinFileInputRef.current.value = '';
     setActiveSubmissionId(null);
     setPaymentApprovalStatus('idle');
     setNewlyGeneratedCode(null);
@@ -1331,10 +1359,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }, 1200);
   };
 
+  const formatReceiptSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleClearPaymentProof = () => {
+    setPaymentProofFile(null);
+    setPaymentProofPreview(undefined);
+    setPaymentProofLocalUrl(null);
+    setPaymentProofMeta(null);
+    if (ecoinFileInputRef.current) {
+      ecoinFileInputRef.current.value = '';
+    }
+  };
+
   const handleUploadProofChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      const isImage = file.type.startsWith('image/');
+      const isPdf =
+        file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       setPaymentProofFile(file.name);
+      setPaymentProofMeta({ size: file.size, isPdf });
+      setPaymentProofLocalUrl(isImage ? URL.createObjectURL(file) : null);
+      setPaymentProofPreview(undefined);
       const compressed = await compressReceiptFile(file);
       setPaymentProofPreview(compressed);
     }
@@ -1434,6 +1484,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setIsLoadingUpgradePayment(true);
     setUpgradeProofFile(null);
     setUpgradeProofPreview(undefined);
+    setUpgradeProofLocalUrl(null);
+    setUpgradeProofMeta(null);
+    if (upgradeFileInputRef.current) upgradeFileInputRef.current.value = '';
     setActiveUpgradeSubId(null);
     setUpgradeApprovalStatus('idle');
     navigateTo('upgrade_payment');
@@ -1443,10 +1496,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }, 1200);
   };
 
+  const handleClearUpgradeProof = () => {
+    setUpgradeProofFile(null);
+    setUpgradeProofPreview(undefined);
+    setUpgradeProofLocalUrl(null);
+    setUpgradeProofMeta(null);
+    if (upgradeFileInputRef.current) {
+      upgradeFileInputRef.current.value = '';
+    }
+  };
+
   const handleUpgradeProofChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      const isImage = file.type.startsWith('image/');
+      const isPdf =
+        file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       setUpgradeProofFile(file.name);
+      setUpgradeProofMeta({ size: file.size, isPdf });
+      setUpgradeProofLocalUrl(isImage ? URL.createObjectURL(file) : null);
+      setUpgradeProofPreview(undefined);
       const compressed = await compressReceiptFile(file);
       setUpgradeProofPreview(compressed);
     }
@@ -3116,23 +3185,91 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </p>
                   </div>
 
-                  <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors">
-                    <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
-                    <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
-                      {paymentProofFile
-                        ? `Uploaded: ${paymentProofFile}`
-                        : 'Tap to upload payment screenshot / receipt'}
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
-                      JPG, PNG or PDF supported
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*,.pdf"
-                      onChange={handleUploadProofChange}
-                      className="hidden"
-                    />
-                  </label>
+                  <input
+                    ref={ecoinFileInputRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={handleUploadProofChange}
+                    className="hidden"
+                  />
+
+                  {!paymentProofFile ? (
+                    <button
+                      type="button"
+                      onClick={() => ecoinFileInputRef.current?.click()}
+                      className="w-full flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors"
+                    >
+                      <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
+                      <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
+                        Tap to upload payment screenshot / receipt
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
+                        JPG, PNG or PDF supported
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-purple-200 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
+                            Preview Your Upload
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => ecoinFileInputRef.current?.click()}
+                            className="px-2.5 py-1 rounded-full bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] text-[10px] font-bold hover:bg-purple-200 dark:hover:bg-[#31175c] transition-colors cursor-pointer"
+                          >
+                            Change
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClearPaymentProof}
+                            aria-label="Remove uploaded receipt"
+                            className="w-6 h-6 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {paymentProofLocalUrl || paymentProofPreview ? (
+                        <div className="rounded-lg overflow-hidden border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#0b0416]">
+                          <img
+                            src={paymentProofLocalUrl || paymentProofPreview}
+                            alt="Uploaded payment receipt preview"
+                            className="w-full max-h-64 object-contain mx-auto"
+                          />
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#17092e] p-4 flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
+                              {paymentProofFile}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
+                              {paymentProofMeta?.isPdf ? 'PDF Receipt' : 'Receipt File'}
+                              {paymentProofMeta ? ` · ${formatReceiptSize(paymentProofMeta.size)}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#c4b5fd] px-0.5">
+                        <span className="truncate font-medium">{paymentProofFile}</span>
+                        {paymentProofMeta && (
+                          <span className="shrink-0 font-mono-num">
+                            {formatReceiptSize(paymentProofMeta.size)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="submit"
@@ -3547,23 +3684,91 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </p>
                     </div>
 
-                    <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors">
-                      <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
-                      <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
-                        {upgradeProofFile
-                          ? `Uploaded: ${upgradeProofFile}`
-                          : 'Tap to upload payment screenshot / receipt'}
-                      </span>
-                      <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
-                        JPG, PNG or PDF supported
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,.pdf"
-                        onChange={handleUpgradeProofChange}
-                        className="hidden"
-                      />
-                    </label>
+                    <input
+                      ref={upgradeFileInputRef}
+                      type="file"
+                      accept="image/*,.pdf"
+                      onChange={handleUpgradeProofChange}
+                      className="hidden"
+                    />
+
+                    {!upgradeProofFile ? (
+                      <button
+                        type="button"
+                        onClick={() => upgradeFileInputRef.current?.click()}
+                        className="w-full flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors"
+                      >
+                        <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
+                        <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
+                          Tap to upload payment screenshot / receipt
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
+                          JPG, PNG or PDF supported
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="rounded-xl border border-purple-200 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
+                              Preview Your Upload
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => upgradeFileInputRef.current?.click()}
+                              className="px-2.5 py-1 rounded-full bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] text-[10px] font-bold hover:bg-purple-200 dark:hover:bg-[#31175c] transition-colors cursor-pointer"
+                            >
+                              Change
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleClearUpgradeProof}
+                              aria-label="Remove uploaded upgrade receipt"
+                              className="w-6 h-6 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {upgradeProofLocalUrl || upgradeProofPreview ? (
+                          <div className="rounded-lg overflow-hidden border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#0b0416]">
+                            <img
+                              src={upgradeProofLocalUrl || upgradeProofPreview}
+                              alt="Uploaded upgrade receipt preview"
+                              className="w-full max-h-64 object-contain mx-auto"
+                            />
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#17092e] p-4 flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
+                              <FileText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
+                                {upgradeProofFile}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
+                                {upgradeProofMeta?.isPdf ? 'PDF Receipt' : 'Receipt File'}
+                                {upgradeProofMeta ? ` · ${formatReceiptSize(upgradeProofMeta.size)}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#c4b5fd] px-0.5">
+                          <span className="truncate font-medium">{upgradeProofFile}</span>
+                          {upgradeProofMeta && (
+                            <span className="shrink-0 font-mono-num">
+                              {formatReceiptSize(upgradeProofMeta.size)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     <button
                       type="submit"
