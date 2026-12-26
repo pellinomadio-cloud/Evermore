@@ -24,6 +24,7 @@ import {
   FileText,
   Flame,
   Gift,
+  Globe,
   Headphones,
   History,
   Home,
@@ -55,6 +56,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import {
   addEcoinSubmission,
   addUpgradeSubmission,
+  AppNotification,
   CommunityLinks,
   CompanyBankDetails,
   compressReceiptFile,
@@ -81,6 +83,7 @@ import {
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
   subscribeEcoinPrices,
+  subscribeUserNotifications,
   subscribeUserPendingEcoinSubmission,
   subscribeUserPendingUpgradeSubmission,
   subscribeUserSupportThread,
@@ -562,16 +565,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       return '';
     }
   });
+  const [adminNotifications, setAdminNotifications] = useState<AppNotification[]>([]);
+  const notifLastReadStorageKey = `evermore_notif_last_read_${user.uid}`;
+  const [lastSeenNotificationAt, setLastSeenNotificationAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`evermore_notif_last_read_${user.uid}`) || '';
+    } catch {
+      return '';
+    }
+  });
+  const prevLatestNotifIdRef = useRef<string | null>(null);
   const supportChatEndRef = useRef<HTMLDivElement | null>(null);
   const supportFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     try {
       setLastSeenSupportAdminAt(localStorage.getItem(supportLastReadStorageKey) || '');
+      setLastSeenNotificationAt(localStorage.getItem(notifLastReadStorageKey) || '');
     } catch {
       setLastSeenSupportAdminAt('');
+      setLastSeenNotificationAt('');
     }
-  }, [supportLastReadStorageKey]);
+  }, [supportLastReadStorageKey, notifLastReadStorageKey]);
 
   // Track browser online / offline status
   useEffect(() => {
@@ -651,6 +666,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setSupportThread(thread);
     });
 
+    const unsubNotifications = subscribeUserNotifications(user.uid, (items) => {
+      setAdminNotifications(items);
+    });
+
     return () => {
       unsubWallet();
       unsubPendingEcoin();
@@ -659,6 +678,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       unsubPrices();
       unsubLinks();
       unsubSupport();
+      unsubNotifications();
     };
   }, [user.uid]);
 
@@ -1883,6 +1903,55 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   }, [subPage, latestAdminSupportMessageAt, lastSeenSupportAdminAt, supportLastReadStorageKey]);
 
+  const latestNotificationAt =
+    adminNotifications.length > 0 ? adminNotifications[0].createdAt : '';
+  const unreadNotificationCount = (() => {
+    if (subPage === 'notifications') return 0;
+    if (adminNotifications.length === 0) return 0;
+    const lastSeenMs = lastSeenNotificationAt ? new Date(lastSeenNotificationAt).getTime() : 0;
+    return adminNotifications.filter((item) => {
+      const itemMs = new Date(item.createdAt).getTime();
+      return Number.isFinite(itemMs) && itemMs > lastSeenMs;
+    }).length;
+  })();
+
+  useEffect(() => {
+    if (
+      subPage === 'notifications' &&
+      latestNotificationAt &&
+      latestNotificationAt !== lastSeenNotificationAt
+    ) {
+      const latestMs = new Date(latestNotificationAt).getTime();
+      const seenMs = lastSeenNotificationAt ? new Date(lastSeenNotificationAt).getTime() : 0;
+      if (Number.isFinite(latestMs) && latestMs > seenMs) {
+        setLastSeenNotificationAt(latestNotificationAt);
+        try {
+          localStorage.setItem(notifLastReadStorageKey, latestNotificationAt);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    }
+  }, [subPage, latestNotificationAt, lastSeenNotificationAt, notifLastReadStorageKey]);
+
+  useEffect(() => {
+    const latest = adminNotifications[0];
+    if (!latest) {
+      prevLatestNotifIdRef.current = null;
+      return;
+    }
+    if (prevLatestNotifIdRef.current === null) {
+      prevLatestNotifIdRef.current = latest.id;
+      return;
+    }
+    if (prevLatestNotifIdRef.current !== latest.id) {
+      prevLatestNotifIdRef.current = latest.id;
+      if (subPage !== 'notifications') {
+        showToast(`New notification: ${latest.title}`);
+      }
+    }
+  }, [adminNotifications, subPage]);
+
   const clearSupportAttachment = () => {
     setSupportImageUrl(null);
     setSupportImageName(null);
@@ -2241,10 +2310,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               type="button"
               whileTap={{ scale: 0.92 }}
               onClick={() => navigateTo('notifications')}
-              aria-label="Notifications"
+              aria-label={
+                unreadNotificationCount > 0
+                  ? `Notifications (${unreadNotificationCount} unread)`
+                  : 'Notifications'
+              }
               className="w-9 h-9 rounded-full flex items-center justify-center text-[#4c4669] dark:text-purple-100 hover:bg-[#f3e8ff]/70 dark:hover:bg-[#220e42] hover:text-[#7c3aed] transition-colors cursor-pointer relative"
             >
               <Bell className="w-5 h-5 stroke-[2]" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center shadow-sm ring-2 ring-white dark:ring-[#150829]">
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                </span>
+              )}
             </motion.button>
           </div>
         </div>
@@ -4991,6 +5069,52 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* ==================== NOTIFICATIONS PAGE ==================== */}
         {subPage === 'notifications' && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-3">
+            {adminNotifications.map((item) => {
+              const dateLabel = new Date(item.createdAt).toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              return (
+                <div
+                  key={item.id}
+                  className="p-3.5 rounded-xl bg-[#f3e8ff]/75 dark:bg-[#220e42] border border-purple-200/80 dark:border-[#3b1c6e] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        item.targetType === 'global'
+                          ? 'bg-purple-100 dark:bg-purple-900/60 text-[#7c3aed] dark:text-[#c084fc]'
+                          : 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {item.targetType === 'global' ? (
+                        <>
+                          <Globe className="w-3 h-3" />
+                          <span>EverMore Announcement</span>
+                        </>
+                      ) : (
+                        <>
+                          <Bell className="w-3 h-3" />
+                          <span>Message For You</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-[#b794f4] shrink-0">
+                      {dateLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white">
+                    {item.title}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-purple-100/85 whitespace-pre-wrap break-words leading-relaxed">
+                    {item.message}
+                  </p>
+                </div>
+              );
+            })}
+
             <div className="p-3.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#2a134f]">
               <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
                 Account Secured &amp; Active

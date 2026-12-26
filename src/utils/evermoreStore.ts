@@ -81,8 +81,22 @@ export interface UpgradeSubmission {
 export interface RegisteredUserAmount {
   id: string;
   name: string;
+  email?: string;
+  referralCode?: string;
+  accountTier?: string;
   balance: number;
   isBanned?: boolean;
+}
+
+export interface AppNotification {
+  id: string;
+  targetType: 'global' | 'user';
+  targetUserId: string | null;
+  targetUserName?: string | null;
+  targetUserEmail?: string | null;
+  title: string;
+  message: string;
+  createdAt: string;
 }
 
 export interface SupportMessage {
@@ -1628,7 +1642,7 @@ export async function getRegisteredUserAmounts(): Promise<{
 }> {
   const { data, error } = await supabase
     .from('profiles')
-    .select('id, name, balance, is_banned')
+    .select('id, name, email, referral_code, account_tier, balance, is_banned')
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -1638,6 +1652,9 @@ export async function getRegisteredUserAmounts(): Promise<{
   const users: RegisteredUserAmount[] = (data || []).map((row, index) => ({
     id: String(row.id),
     name: typeof row.name === 'string' && row.name.trim() ? row.name : `Member #${index + 1}`,
+    email: typeof row.email === 'string' ? row.email : '',
+    referralCode: typeof row.referral_code === 'string' ? row.referral_code : '',
+    accountTier: typeof row.account_tier === 'string' ? row.account_tier : 'Starter',
     balance: toSafeNumber(row.balance, 0),
     isBanned: Boolean(row.is_banned),
   }));
@@ -1965,5 +1982,186 @@ export async function deleteSupportThread(userId: string): Promise<void> {
       error || clearErr,
       'Failed to delete support conversation.'
     );
+  }
+}
+
+// ==================== ADMIN & USER NOTIFICATIONS ====================
+
+function mapNotificationRow(row: Record<string, unknown>): AppNotification {
+  return {
+    id: String(row.id ?? ''),
+    targetType: row.target_type === 'user' ? 'user' : 'global',
+    targetUserId: typeof row.target_user_id === 'string' ? row.target_user_id : null,
+    targetUserName: typeof row.target_user_name === 'string' ? row.target_user_name : null,
+    targetUserEmail: typeof row.target_user_email === 'string' ? row.target_user_email : null,
+    title: typeof row.title === 'string' && row.title.trim() ? row.title : 'Notification',
+    message: typeof row.message === 'string' ? row.message : '',
+    createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  };
+}
+
+export async function getUserNotifications(userId: string): Promise<AppNotification[]> {
+  if (!userId) return [];
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .or(`target_type.eq.global,target_user_id.eq.${userId}`)
+    .order('created_at', { ascending: false })
+    .limit(100);
+
+  if (error) {
+    if (isSupabaseSchemaMissingError(error)) {
+      return [];
+    }
+    return [];
+  }
+
+  return (data || []).map((row) => mapNotificationRow(row as Record<string, unknown>));
+}
+
+export function subscribeUserNotifications(
+  userId: string,
+  onData: (items: AppNotification[]) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const items = await getUserNotifications(userId);
+    if (active) onData(items);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`notifications-user-${userId}`))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'notifications' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function getAllNotifications(): Promise<{
+  items: AppNotification[];
+  tableMissing: boolean;
+}> {
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (error) {
+    if (isSupabaseSchemaMissingError(error)) {
+      return { items: [], tableMissing: true };
+    }
+    throw formatSupabaseError(error, 'Failed to load notifications.');
+  }
+
+  return {
+    items: (data || []).map((row) => mapNotificationRow(row as Record<string, unknown>)),
+    tableMissing: false,
+  };
+}
+
+export function subscribeAllNotifications(
+  onData: (items: AppNotification[], meta: { tableMissing: boolean }) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    try {
+      const res = await getAllNotifications();
+      if (active) onData(res.items, { tableMissing: res.tableMissing });
+    } catch {
+      // Ignore quietly if non-admin or offline
+    }
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('notifications-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'notifications' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function sendNotification(params: {
+  targetType: 'global' | 'user';
+  targetUserId?: string;
+  targetUserName?: string;
+  targetUserEmail?: string;
+  title: string;
+  message: string;
+}): Promise<AppNotification> {
+  const cleanTitle = params.title.trim();
+  const cleanMessage = params.message.trim();
+  if (!cleanTitle || !cleanMessage) {
+    throw new Error('Please enter both a notification title and message.');
+  }
+  if (params.targetType === 'user' && !params.targetUserId) {
+    throw new Error('Please select a user to notify.');
+  }
+
+  const now = new Date().toISOString();
+  const id = `notif-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const rowPayload = {
+    id,
+    target_type: params.targetType,
+    target_user_id: params.targetType === 'user' ? params.targetUserId! : null,
+    target_user_name:
+      params.targetType === 'user' ? params.targetUserName?.trim() || 'User' : null,
+    target_user_email:
+      params.targetType === 'user'
+        ? params.targetUserEmail?.trim().toLowerCase() || null
+        : null,
+    title: cleanTitle,
+    message: cleanMessage,
+    created_at: now,
+  };
+
+  const { data, error } = await supabase
+    .from('notifications')
+    .insert(rowPayload)
+    .select('*')
+    .single();
+
+  if (error) {
+    if (isSupabaseSchemaMissingError(error)) {
+      throw new Error('NOTIFICATIONS_TABLE_MISSING');
+    }
+    throw formatSupabaseError(error, 'Failed to send notification.');
+  }
+
+  return mapNotificationRow(data as Record<string, unknown>);
+}
+
+export async function deleteNotification(notificationId: string): Promise<void> {
+  const { error } = await supabase
+    .from('notifications')
+    .delete()
+    .eq('id', notificationId);
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to delete notification.');
   }
 }

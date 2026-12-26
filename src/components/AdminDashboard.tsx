@@ -3,24 +3,29 @@ import {
   Archive,
   ArrowLeft,
   Ban,
+  Bell,
   Building2,
   CheckCircle2,
   Clock,
   CreditCard,
+  Globe,
   Headphones,
   ImagePlus,
   Loader2,
   MessageCircle,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Trash2,
+  User,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import { GpayLogo } from './GpayLogo';
 import {
+  AppNotification,
   approveEcoinSubmission,
   approveUpgradeSubmission,
   checkIsCurrentUserAdmin,
@@ -32,10 +37,12 @@ import {
   DEFAULT_COMMUNITY_LINKS,
   DEFAULT_COMPANY_BANK,
   DEFAULT_ECOIN_PRICES,
+  deleteNotification,
   deleteSupportMessage,
   deleteSupportThread,
   EcoinPrices,
   EcoinSubmission,
+  getAllNotifications,
   getCommunityLinks,
   getCompanyBankDetails,
   getEcoinPrices,
@@ -45,7 +52,9 @@ import {
   saveCompanyBankDetails,
   saveEcoinPrices,
   sendAdminSupportReply,
+  sendNotification,
   setUserBanStatus,
+  subscribeAllNotifications,
   subscribeAllSupportThreads,
   subscribeCommunityLinks,
   subscribeCompanyBankDetails,
@@ -95,8 +104,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }>({ totalUsers: 0, totalBalance: 0, users: [] });
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'payments' | 'saved' | 'bank' | 'groups' | 'users'
+    'payments' | 'saved' | 'notifications' | 'bank' | 'groups' | 'users'
   >('payments');
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsTableMissing, setNotificationsTableMissing] = useState(false);
+  const [notifMode, setNotifMode] = useState<'global' | 'user'>('global');
+  const [notifUserSearch, setNotifUserSearch] = useState('');
+  const [selectedNotifUser, setSelectedNotifUser] = useState<RegisteredUserAmount | null>(null);
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifMessage, setNotifMessage] = useState('');
+  const [notifFilter, setNotifFilter] = useState<'all' | 'global' | 'user'>('all');
+  const [notifHistorySearch, setNotifHistorySearch] = useState('');
+  const [usersTabSearch, setUsersTabSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminAccessState, setAdminAccessState] = useState<{
     checked: boolean;
@@ -160,6 +179,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const unsubUsers = subscribeRegisteredUserAmounts((summary) => {
       setUserSummary(summary);
     });
+    const unsubNotifications = subscribeAllNotifications((items, meta) => {
+      setNotifications(items);
+      setNotificationsTableMissing(meta.tableMissing);
+    });
 
     return () => {
       unsubBank();
@@ -169,6 +192,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       unsubUpgrade();
       unsubSupport();
       unsubUsers();
+      unsubNotifications();
     };
   }, []);
 
@@ -181,12 +205,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleManualRefresh = async () => {
     try {
-      const [adminCheck, bank, prices, links, summary] = await Promise.all([
+      const [adminCheck, bank, prices, links, summary, notifRes] = await Promise.all([
         checkIsCurrentUserAdmin(),
         getCompanyBankDetails(),
         getEcoinPrices(),
         getCommunityLinks(),
         getRegisteredUserAmounts(),
+        getAllNotifications(),
       ]);
       setAdminAccessState({
         checked: true,
@@ -200,6 +225,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
       setCommunityLinks(links);
       setUserSummary(summary);
+      setNotifications(notifRes.items);
+      setNotificationsTableMissing(notifRes.tableMissing);
       showNotice('Synced with Supabase.');
     } catch {
       showNotice('Sync check failed. Confirm your Supabase RLS policies and admin role.');
@@ -263,6 +290,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleSendNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = notifTitle.trim();
+    const cleanMessage = notifMessage.trim();
+    if (!cleanTitle || !cleanMessage) {
+      showNotice('Please enter both a title and a message.');
+      return;
+    }
+    if (notifMode === 'user' && !selectedNotifUser) {
+      showNotice('Search and select a user to send a direct notification.');
+      return;
+    }
+
+    setBusyId('send-notification');
+    try {
+      const created = await sendNotification({
+        targetType: notifMode,
+        targetUserId: notifMode === 'user' ? selectedNotifUser?.id : undefined,
+        targetUserName: notifMode === 'user' ? selectedNotifUser?.name : undefined,
+        targetUserEmail: notifMode === 'user' ? selectedNotifUser?.email : undefined,
+        title: cleanTitle,
+        message: cleanMessage,
+      });
+      setNotifications((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      setNotificationsTableMissing(false);
+      setNotifTitle('');
+      setNotifMessage('');
+      if (notifMode === 'user') {
+        showNotice(`Notification sent to ${selectedNotifUser?.name || 'user'}.`);
+      } else {
+        showNotice('Global notification sent to all EverMore users.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'NOTIFICATIONS_TABLE_MISSING') {
+        setNotificationsTableMissing(true);
+        showNotice('Run the notifications table SQL in Supabase SQL Editor first.');
+      } else {
+        showNotice('Failed to send notification. Check Supabase RLS policies and admin role.');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteNotification = async (notif: AppNotification) => {
+    setBusyId(`del-notif-${notif.id}`);
+    try {
+      await deleteNotification(notif.id);
+      setNotifications((prev) => prev.filter((item) => item.id !== notif.id));
+      showNotice('Notification message deleted.');
+    } catch {
+      showNotice('Failed to delete notification. Check Supabase RLS policies and admin role.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenNotifyForUser = (target: RegisteredUserAmount) => {
+    setNotifMode('user');
+    setSelectedNotifUser(target);
+    setNotifUserSearch('');
+    setActiveTab('notifications');
   };
 
   const handleApprove = async (submission: EcoinSubmission) => {
@@ -1021,7 +1112,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </section>
 
         {/* Segmented Tab Controls */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 rounded-xl bg-purple-100/70 dark:bg-[#17092e] border border-purple-200/70 dark:border-[#31175c]">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 p-1 rounded-xl bg-purple-100/70 dark:bg-[#17092e] border border-purple-200/70 dark:border-[#31175c]">
           <button
             type="button"
             onClick={() => setActiveTab('payments')}
@@ -1040,6 +1131,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className="py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b] dark:hover:text-white"
           >
             Support ({awaitingSupportCount})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('notifications')}
+            className={`py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'notifications'
+                ? 'bg-white dark:bg-[#7c3aed] text-[#7c3aed] dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b]'
+            }`}
+          >
+            Notify ({notifications.length})
           </button>
 
           <button
@@ -1069,7 +1172,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('users')}
-            className={`col-span-2 sm:col-span-1 py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'users'
                 ? 'bg-white dark:bg-[#7c3aed] text-[#7c3aed] dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b]'
@@ -1078,6 +1181,350 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             Users ({userSummary.totalUsers})
           </button>
         </div>
+
+        {/* TAB: Send Notifications (Global & Direct User Search) + Delete Messages */}
+        {activeTab === 'notifications' && (() => {
+          const userQuery = notifUserSearch.trim().toLowerCase();
+          const matchingUsers = userSummary.users
+            .filter((u) => {
+              if (!userQuery) return true;
+              return (
+                u.name.toLowerCase().includes(userQuery) ||
+                (u.email || '').toLowerCase().includes(userQuery) ||
+                (u.referralCode || '').toLowerCase().includes(userQuery)
+              );
+            })
+            .slice(0, 8);
+
+          const historyQuery = notifHistorySearch.trim().toLowerCase();
+          const filteredNotifications = notifications.filter((item) => {
+            if (notifFilter !== 'all' && item.targetType !== notifFilter) return false;
+            if (!historyQuery) return true;
+            return (
+              item.title.toLowerCase().includes(historyQuery) ||
+              item.message.toLowerCase().includes(historyQuery) ||
+              (item.targetUserName || '').toLowerCase().includes(historyQuery) ||
+              (item.targetUserEmail || '').toLowerCase().includes(historyQuery)
+            );
+          });
+
+          return (
+            <div className="space-y-4">
+              {notificationsTableMissing && (
+                <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/60 p-3.5 text-xs text-amber-950 dark:text-amber-100 space-y-1">
+                  <p className="font-extrabold">Notifications Table Not Created in Supabase Yet</p>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                    Run the notifications SQL script in your Supabase SQL Editor so global and
+                    direct notifications sync securely in real time.
+                  </p>
+                </div>
+              )}
+
+              {/* Composer Card */}
+              <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#7c3aed]" />
+                    <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                      Send Notification Message
+                    </h2>
+                  </div>
+                </div>
+
+                {/* Audience Switch */}
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200/80 dark:border-[#331860]">
+                  <button
+                    type="button"
+                    onClick={() => setNotifMode('global')}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      notifMode === 'global'
+                        ? 'bg-[#7c3aed] text-white shadow-xs'
+                        : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b] dark:hover:text-white'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>All Users (Global)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifMode('user')}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      notifMode === 'user'
+                        ? 'bg-[#7c3aed] text-white shadow-xs'
+                        : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b] dark:hover:text-white'
+                    }`}
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Specific User</span>
+                  </button>
+                </div>
+
+                {/* User Search & Picker (Direct mode) */}
+                {notifMode === 'user' && (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100">
+                      Search &amp; Select User
+                    </label>
+
+                    {selectedNotifUser ? (
+                      <div className="p-3 rounded-xl bg-[#f3e8ff] dark:bg-[#220e42] border border-purple-200 dark:border-[#3b1c6e] flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-[#7c3aed] text-white text-[11px] font-extrabold flex items-center justify-center shrink-0">
+                            {selectedNotifUser.name.trim().slice(0, 2).toUpperCase() || 'EM'}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                              {selectedNotifUser.name}
+                            </p>
+                            <p className="text-[11px] text-slate-600 dark:text-[#c4b5fd] truncate">
+                              {selectedNotifUser.email || selectedNotifUser.referralCode || 'Selected user'}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedNotifUser(null)}
+                          aria-label="Change selected user"
+                          className="px-2.5 py-1 rounded-full bg-white dark:bg-[#17092e] text-[#7c3aed] dark:text-[#c084fc] text-[11px] font-bold hover:bg-purple-50 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Change</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-[#7c3aed] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={notifUserSearch}
+                            onChange={(e) => setNotifUserSearch(e.target.value)}
+                            placeholder="Search by user name, email, or referral code..."
+                            className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs sm:text-sm focus:outline-none focus:border-[#7c3aed]"
+                          />
+                        </div>
+
+                        {matchingUsers.length === 0 ? (
+                          <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd] px-1">
+                            No matching registered users found.
+                          </p>
+                        ) : (
+                          <div className="max-h-48 overflow-y-auto rounded-xl border border-purple-100 dark:border-[#31175c] divide-y divide-purple-100 dark:divide-[#2a134f] bg-[#faf7ff] dark:bg-[#110622]">
+                            {matchingUsers.map((u) => (
+                              <button
+                                key={u.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedNotifUser(u);
+                                  setNotifUserSearch('');
+                                }}
+                                className="w-full px-3 py-2.5 text-left hover:bg-[#f3e8ff] dark:hover:bg-[#220e42] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
+                                    {u.name}
+                                  </p>
+                                  <p className="text-[10.5px] text-slate-500 dark:text-[#c4b5fd] truncate">
+                                    {u.email || 'No email'}
+                                    {u.referralCode ? ` · ${u.referralCode}` : ''}
+                                  </p>
+                                </div>
+                                <span className="font-mono-num text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc] shrink-0">
+                                  ₦{u.balance.toLocaleString('en-NG')}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <form onSubmit={handleSendNotification} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1">
+                      Notification Title
+                    </label>
+                    <input
+                      type="text"
+                      value={notifTitle}
+                      onChange={(e) => setNotifTitle(e.target.value)}
+                      placeholder={
+                        notifMode === 'global'
+                          ? 'e.g. Important EverMore Announcement'
+                          : 'e.g. Account Update or Payment Notice'
+                      }
+                      maxLength={120}
+                      required
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs sm:text-sm focus:outline-none focus:border-[#7c3aed]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1">
+                      Message
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={notifMessage}
+                      onChange={(e) => setNotifMessage(e.target.value)}
+                      placeholder={
+                        notifMode === 'global'
+                          ? 'Write a notification message for all registered users...'
+                          : `Write a private notification for ${selectedNotifUser?.name || 'the selected user'}...`
+                      }
+                      maxLength={1500}
+                      required
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs sm:text-sm focus:outline-none focus:border-[#7c3aed] resize-y"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      busyId === 'send-notification' ||
+                      !notifTitle.trim() ||
+                      !notifMessage.trim() ||
+                      (notifMode === 'user' && !selectedNotifUser)
+                    }
+                    className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {busyId === 'send-notification' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    <span>
+                      {notifMode === 'global'
+                        ? 'Send Global Notification to All Users'
+                        : selectedNotifUser
+                        ? `Send Notification to ${selectedNotifUser.name}`
+                        : 'Select a User to Send Notification'}
+                    </span>
+                  </button>
+                </form>
+              </section>
+
+              {/* Sent Notifications History with Delete */}
+              <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#7c3aed]" />
+                    <span>Sent Notifications ({notifications.length})</span>
+                  </h3>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#f3e8ff] dark:bg-[#220e42]">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'global', label: 'Global' },
+                        { id: 'user', label: 'Direct' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setNotifFilter(f.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                          notifFilter === f.id
+                            ? 'bg-white dark:bg-[#7c3aed] text-[#7c3aed] dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-[#c4b5fd]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {notifications.length > 0 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={notifHistorySearch}
+                      onChange={(e) => setNotifHistorySearch(e.target.value)}
+                      placeholder="Filter sent messages by title, content, or user..."
+                      className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed]"
+                    />
+                  </div>
+                )}
+
+                {filteredNotifications.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
+                    {notifications.length === 0
+                      ? 'No notifications sent yet.'
+                      : 'No notifications match your current filter.'}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredNotifications.map((item) => {
+                      const timeLabel = new Date(item.createdAt).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const isDeleting = busyId === `del-notif-${item.id}`;
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-100 dark:border-[#31175c] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {item.targetType === 'global' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc] text-[10px] font-extrabold">
+                                    <Globe className="w-3 h-3" />
+                                    <span>Global · All Users</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 text-[10px] font-extrabold">
+                                    <User className="w-3 h-3" />
+                                    <span>
+                                      To: {item.targetUserName || 'User'}
+                                      {item.targetUserEmail ? ` (${item.targetUserEmail})` : ''}
+                                    </span>
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-slate-400 dark:text-[#b794f4]">
+                                  {timeLabel}
+                                </span>
+                              </div>
+                              <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white break-words">
+                                {item.title}
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => handleDeleteNotification(item)}
+                              aria-label="Delete notification message"
+                              title="Delete notification"
+                              className="w-8 h-8 rounded-full bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                            >
+                              {isDeleting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          <p className="text-xs text-slate-600 dark:text-purple-100/85 whitespace-pre-wrap break-words leading-relaxed">
+                            {item.message}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          );
+        })()}
 
         {/* TAB 1: Pending Ecoin & Account Upgrade Payment Approvals ONLY */}
         {activeTab === 'payments' && (
@@ -1591,63 +2038,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </section>
         )}
 
-        {/* TAB 4: Registered User Amounts (Amounts Only, Not Personal Data) */}
-        {activeTab === 'users' && (
-          <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#7c3aed]" />
-                <span>Registered User Amounts</span>
-              </h2>
-              <span className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                Total: {userSummary.totalUsers}
-              </span>
-            </div>
+        {/* TAB 4: Registered Users (Search, Notify, Ban/Unban) */}
+        {activeTab === 'users' && (() => {
+          const q = usersTabSearch.trim().toLowerCase();
+          const filteredUsers = userSummary.users.filter((u) => {
+            if (!q) return true;
+            return (
+              u.name.toLowerCase().includes(q) ||
+              (u.email || '').toLowerCase().includes(q) ||
+              (u.referralCode || '').toLowerCase().includes(q)
+            );
+          });
+          return (
+            <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#7c3aed]" />
+                  <span>Registered Users</span>
+                </h2>
+                <span className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
+                  {q ? `${filteredUsers.length} of ${userSummary.totalUsers}` : `Total: ${userSummary.totalUsers}`}
+                </span>
+              </div>
 
-            {userSummary.users.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
-                No registered users yet.
-              </div>
-            ) : (
-              <div className="divide-y divide-purple-100 dark:divide-[#2a134f] text-xs">
-                {userSummary.users.map((u, idx) => (
-                  <div
-                    key={u.id}
-                    className="py-3 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="font-semibold text-[#1e1b4b] dark:text-white truncate">
-                        #{idx + 1} · {u.name}
-                      </span>
-                      {u.isBanned && (
-                        <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[10px] font-extrabold shrink-0">
-                          Banned
+              {userSummary.users.length > 0 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#7c3aed] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={usersTabSearch}
+                    onChange={(e) => setUsersTabSearch(e.target.value)}
+                    placeholder="Search user by name, email, or referral code..."
+                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed]"
+                  />
+                </div>
+              )}
+
+              {filteredUsers.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
+                  {userSummary.users.length === 0
+                    ? 'No registered users yet.'
+                    : 'No users match your search.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-purple-100 dark:divide-[#2a134f] text-xs">
+                  {filteredUsers.map((u, idx) => (
+                    <div
+                      key={u.id}
+                      className="py-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-[#1e1b4b] dark:text-white truncate">
+                            #{idx + 1} · {u.name}
+                          </span>
+                          {u.isBanned && (
+                            <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[10px] font-extrabold shrink-0">
+                              Banned
+                            </span>
+                          )}
+                        </div>
+                        {(u.email || u.referralCode) && (
+                          <p className="text-[10.5px] text-slate-500 dark:text-[#c4b5fd] truncate mt-0.5">
+                            {u.email || ''}
+                            {u.referralCode ? `${u.email ? ' · ' : ''}${u.referralCode}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono-num font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                          ₦{u.balance.toLocaleString('en-NG')}
                         </span>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenNotifyForUser(u)}
+                          title={`Send notification to ${u.name}`}
+                          className="px-2.5 py-1 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#e9d5ff] dark:hover:bg-[#32175c] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Bell className="w-3 h-3" />
+                          <span>Notify</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === `user-ban-${u.id}`}
+                          onClick={() => handleToggleUserBan(u)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                            u.isBanned
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
+                              : 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100'
+                          }`}
+                        >
+                          {u.isBanned ? 'Unban' : 'Ban'}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <span className="font-mono-num font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
-                        ₦{u.balance.toLocaleString('en-NG')}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busyId === `user-ban-${u.id}`}
-                        onClick={() => handleToggleUserBan(u)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
-                          u.isBanned
-                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
-                            : 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100'
-                        }`}
-                      >
-                        {u.isBanned ? 'Unban' : 'Ban'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })()}
       </main>
     </div>
   );

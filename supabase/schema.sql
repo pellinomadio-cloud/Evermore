@@ -110,6 +110,28 @@ create table if not exists public.support_threads (
 create index if not exists idx_support_threads_last_message_at
   on public.support_threads (last_message_at desc);
 
+-- 6. NOTIFICATIONS TABLE (Global broadcasts & Direct per-user admin messages)
+create table if not exists public.notifications (
+  id text primary key,
+  target_type text not null check (target_type in ('global', 'user')),
+  target_user_id uuid references public.profiles(id) on delete cascade,
+  target_user_name text,
+  target_user_email text,
+  title text not null,
+  message text not null,
+  created_at timestamptz not null default now(),
+  constraint notifications_target_consistency check (
+    (target_type = 'global' and target_user_id is null)
+    or (target_type = 'user' and target_user_id is not null)
+  )
+);
+
+create index if not exists idx_notifications_created_at
+  on public.notifications (created_at desc);
+create index if not exists idx_notifications_target_user_id
+  on public.notifications (target_user_id)
+  where (target_user_id is not null);
+
 -- ============================================================================
 -- HELPER FUNCTIONS & TRIGGERS
 -- ============================================================================
@@ -334,6 +356,7 @@ alter table public.app_config enable row level security;
 alter table public.ecoin_submissions enable row level security;
 alter table public.upgrade_submissions enable row level security;
 alter table public.support_threads enable row level security;
+alter table public.notifications enable row level security;
 
 -- PROFILES policies
 drop policy if exists "Users can view own profile or admin can view all" on public.profiles;
@@ -495,6 +518,37 @@ create policy "Admins can delete support threads"
   to authenticated
   using (public.is_evermore_admin());
 
+-- NOTIFICATIONS policies (users only see global + own direct notifications; admins manage all)
+drop policy if exists "Users can view global and own notifications" on public.notifications;
+create policy "Users can view global and own notifications"
+  on public.notifications for select
+  to authenticated
+  using (
+    auth.uid() is not null
+    and (
+      (target_type = 'global' and target_user_id is null)
+      or (target_type = 'user' and target_user_id = auth.uid())
+    )
+  );
+
+drop policy if exists "Admins can view all notifications" on public.notifications;
+create policy "Admins can view all notifications"
+  on public.notifications for select
+  to authenticated
+  using (public.is_evermore_admin());
+
+drop policy if exists "Admins can insert notifications" on public.notifications;
+create policy "Admins can insert notifications"
+  on public.notifications for insert
+  to authenticated
+  with check (public.is_evermore_admin());
+
+drop policy if exists "Admins can delete notifications" on public.notifications;
+create policy "Admins can delete notifications"
+  on public.notifications for delete
+  to authenticated
+  using (public.is_evermore_admin());
+
 -- ============================================================================
 -- ENABLE REALTIME FOR LIVE SYNC
 -- ============================================================================
@@ -534,6 +588,13 @@ begin
     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'support_threads'
   ) then
     alter publication supabase_realtime add table public.support_threads;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'notifications'
+  ) then
+    alter publication supabase_realtime add table public.notifications;
   end if;
 end
 $$;
