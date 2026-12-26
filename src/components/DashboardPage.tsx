@@ -23,6 +23,7 @@ import {
   EyeOff,
   FileText,
   Flame,
+  Gauge,
   Gift,
   Globe,
   Headphones,
@@ -30,12 +31,15 @@ import {
   Home,
   ImagePlus,
   KeyRound,
+  Layers,
   Loader2,
   Lock,
   LogOut,
   MessageCircle,
   MoreHorizontal,
+  Pickaxe,
   PlayCircle,
+  Rocket,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -122,51 +126,15 @@ type SubPageType =
   | 'notifications'
   | 'help';
 
-interface EverEarnPool {
-  id: string;
-  name: string;
-  subtitle: string;
-  durationSeconds: number;
-  reward: number;
-  rateLabel: string;
-}
+const BLOCK_MINING_DURATION_MS = 6000;
 
-const EVEREARN_MINING_SECONDS = 120; // 2 minutes
-
-const EVEREARN_POOLS: EverEarnPool[] = [
-  {
-    id: 'everearn-starter',
-    name: 'EverEarn Pulse Node',
-    subtitle: 'Standard 2-minute mining session for daily members',
-    durationSeconds: EVEREARN_MINING_SECONDS,
-    reward: 2500,
-    rateLabel: '₦2,500 / 2 min',
-  },
-  {
-    id: 'everearn-turbo',
-    name: 'EverEarn Turbo Pool',
-    subtitle: 'High-speed 2-minute EverEarn reward pool',
-    durationSeconds: EVEREARN_MINING_SECONDS,
-    reward: 3500,
-    rateLabel: '₦3,500 / 2 min',
-  },
-  {
-    id: 'everearn-max',
-    name: 'EverEarn Max Yield',
-    subtitle: 'Top available 2-minute mining yield pool',
-    durationSeconds: EVEREARN_MINING_SECONDS,
-    reward: 4500,
-    rateLabel: '₦4,500 / 2 min',
-  },
-];
-
-interface ActiveMiningSession {
-  poolId: string;
-  poolName: string;
-  reward: number;
-  durationSeconds: number;
-  startedAt: number;
-  endsAt: number;
+function generateBlockHash(): string {
+  const chars = '0123456789abcdef';
+  let out = '0x';
+  for (let i = 0; i < 10; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
 }
 
 const NIGERIAN_BANKS = [
@@ -394,38 +362,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [watchSecondsLeft, setWatchSecondsLeft] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // EverEarn 2-Minute Mining State (persisted per user/day across page switches)
-  const miningSessionStorageKey = `evermore_mining_active_${user.uid}`;
-  const miningClaimedStorageKey = `evermore_mining_claimed_${user.uid}_${getLocalDateKey()}`;
-  const [activeMining, setActiveMining] = useState<ActiveMiningSession | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const raw = window.localStorage.getItem(`evermore_mining_active_${user.uid}`);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as ActiveMiningSession;
-      if (parsed && parsed.poolId && typeof parsed.endsAt === 'number') {
-        return parsed;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
-  const [miningNow, setMiningNow] = useState<number>(() => Date.now());
-  const [claimedMiningPools, setClaimedMiningPools] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return [];
+  // Daily Block Mining State (persisted per user/day across reloads)
+  const blocksMinedStorageKey = `evermore_blocks_mined_${user.uid}_${getLocalDateKey()}`;
+  const [blocksMinedToday, setBlocksMinedToday] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
     try {
       const raw = window.localStorage.getItem(
-        `evermore_mining_claimed_${user.uid}_${getLocalDateKey()}`
+        `evermore_blocks_mined_${user.uid}_${getLocalDateKey()}`
       );
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
     } catch {
-      return [];
+      return 0;
     }
   });
-  const [isClaimingMining, setIsClaimingMining] = useState(false);
+  const [isMiningBlock, setIsMiningBlock] = useState(false);
+  const [blockProgress, setBlockProgress] = useState(0);
+  const [miningHash, setMiningHash] = useState<string>('0x8add161170');
+  const [miningHashRate, setMiningHashRate] = useState<string>('2.67');
+  const [isCreditingBlock, setIsCreditingBlock] = useState(false);
+  const miningIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const latestWalletStateRef = useRef({
+    balance,
+    earnedTotal,
+    transactions,
+    blocksMinedToday,
+  });
+  latestWalletStateRef.current = {
+    balance,
+    earnedTotal,
+    transactions,
+    blocksMinedToday,
+  };
 
   // Gold VIP AI Training State (2-minute automated training session)
   const AI_TRAINING_REWARD = 8500;
@@ -1049,31 +1017,37 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  // Live 1-second ticker for active EverEarn 2-minute mining session
-  useEffect(() => {
-    if (!activeMining) return;
-    setMiningNow(Date.now());
-    const interval = setInterval(() => {
-      setMiningNow(Date.now());
-    }, 500);
-    return () => clearInterval(interval);
-  }, [activeMining]);
+  // Tier-based Block Mining Config (Upgrading increases both daily blocks & reward per block)
+  const miningTierConfig =
+    accountTier === 'Gold VIP'
+      ? { maxBlocksPerDay: 40, rewardPerBlock: 5000, baseHashRate: 4.82 }
+      : accountTier === 'Silver'
+      ? { maxBlocksPerDay: 25, rewardPerBlock: 3000, baseHashRate: 3.54 }
+      : { maxBlocksPerDay: 15, rewardPerBlock: 1500, baseHashRate: 2.67 };
 
-  const miningRemainingMs = activeMining
-    ? Math.max(0, activeMining.endsAt - miningNow)
-    : 0;
-  const miningRemainingSecs = Math.ceil(miningRemainingMs / 1000);
-  const miningTotalMs = activeMining ? activeMining.durationSeconds * 1000 : 120000;
-  const miningElapsedMs = activeMining
-    ? Math.min(miningTotalMs, Math.max(0, miningNow - activeMining.startedAt))
-    : 0;
-  const miningProgress = activeMining ? miningElapsedMs / miningTotalMs : 0;
-  const isMiningComplete = Boolean(activeMining && miningRemainingMs <= 0);
-  const liveMinedAmount = activeMining
-    ? isMiningComplete
-      ? activeMining.reward
-      : Math.floor(activeMining.reward * miningProgress)
-    : 0;
+  const remainingBlocksToday = Math.max(
+    0,
+    miningTierConfig.maxBlocksPerDay - blocksMinedToday
+  );
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(blocksMinedStorageKey);
+      const parsed = raw ? Number(raw) : 0;
+      setBlocksMinedToday(Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0);
+    } catch {
+      setBlocksMinedToday(0);
+    }
+  }, [blocksMinedStorageKey]);
+
+  useEffect(() => {
+    return () => {
+      if (miningIntervalRef.current) {
+        clearInterval(miningIntervalRef.current);
+        miningIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   const formatCountdownMMSS = (totalSeconds: number) => {
     const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
@@ -1081,55 +1055,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return `${mins}:${secs}`;
   };
 
-  const handleJoinEverEarnPool = (pool: EverEarnPool) => {
-    if (requiresUpgradeToEarn) {
-      promptUpgradeForEarning();
-      return;
-    }
-    if (activeMining) {
-      showToast('A mining session is already running. Complete and claim it first.');
-      return;
-    }
-    if (claimedMiningPools.includes(pool.id)) {
-      showToast(`You have already mined ${pool.name} today. Try another available pool!`);
-      return;
-    }
-    const now = Date.now();
-    const session: ActiveMiningSession = {
-      poolId: pool.id,
-      poolName: pool.name,
-      reward: pool.reward,
-      durationSeconds: pool.durationSeconds,
-      startedAt: now,
-      endsAt: now + pool.durationSeconds * 1000,
-    };
-    setActiveMining(session);
-    setMiningNow(now);
-    try {
-      window.localStorage.setItem(miningSessionStorageKey, JSON.stringify(session));
-    } catch {
-      // ignore storage errors
-    }
-    showToast(`Joined ${pool.name}! Mining for 2 minutes...`);
-  };
-
-  const handleClaimEverEarnReward = async () => {
-    if (requiresUpgradeToEarn) {
-      promptUpgradeForEarning();
-      return;
-    }
-    if (!activeMining || !isMiningComplete || isClaimingMining) return;
-    const completed = activeMining;
-    const nextBalance = balance + completed.reward;
-    const nextEarned = earnedTotal + completed.reward;
+  const creditCompletedBlock = async (rewardAmount: number, maxBlocks: number) => {
+    setIsCreditingBlock(true);
+    const snapshot = latestWalletStateRef.current;
+    const nextBlocksCount = Math.min(maxBlocks, snapshot.blocksMinedToday + 1);
+    const nextBalance = snapshot.balance + rewardAmount;
+    const nextEarned = snapshot.earnedTotal + rewardAmount;
     const entry = createTransactionEntry(
-      `EverEarn Mining: ${completed.poolName}`,
-      completed.reward,
+      `Block Mined (#${nextBlocksCount}/${maxBlocks})`,
+      rewardAmount,
       'credit'
     );
-    const nextTransactions = [entry, ...transactions].slice(0, 50);
+    const nextTransactions = [entry, ...snapshot.transactions].slice(0, 50);
 
-    setIsClaimingMining(true);
     try {
       await updateUserWallet(
         user.uid,
@@ -1144,39 +1082,87 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setBalance(nextBalance);
       setEarnedTotal(nextEarned);
       setTransactions(nextTransactions);
+      setBlocksMinedToday(nextBlocksCount);
       persistLocalWalletSnapshot({
         balance: nextBalance,
         earnedTotal: nextEarned,
         transactions: nextTransactions,
       });
-
-      const nextClaimed = claimedMiningPools.includes(completed.poolId)
-        ? claimedMiningPools
-        : [...claimedMiningPools, completed.poolId];
-      setClaimedMiningPools(nextClaimed);
-      setActiveMining(null);
       try {
-        window.localStorage.removeItem(miningSessionStorageKey);
-        window.localStorage.setItem(miningClaimedStorageKey, JSON.stringify(nextClaimed));
+        window.localStorage.setItem(blocksMinedStorageKey, String(nextBlocksCount));
       } catch {
         // ignore storage errors
       }
 
-      setBalanceDelta(completed.reward);
+      setBalanceDelta(rewardAmount);
       setTimeout(() => setBalanceDelta(null), 2200);
       showToast(
-        `+₦${completed.reward.toLocaleString('en-NG')} EverEarn mining reward added to your balance!`
+        `Block #${nextBlocksCount} mined! +₦${rewardAmount.toLocaleString('en-NG')} added to your balance.`
       );
     } catch (err) {
       const errText = err instanceof Error ? err.message : '';
-      if (errText.toLowerCase().includes('permission') || errText.toLowerCase().includes('row-level security')) {
+      if (
+        errText.toLowerCase().includes('permission') ||
+        errText.toLowerCase().includes('row-level security')
+      ) {
         showToast('Save blocked by Supabase RLS policies. Please run the EverMore SQL setup.');
       } else {
-        showToast('Could not save mining reward to Supabase. Please try again.');
+        showToast('Could not save mined block reward. Check your connection and try again.');
       }
     } finally {
-      setIsClaimingMining(false);
+      setIsCreditingBlock(false);
+      setIsMiningBlock(false);
+      setBlockProgress(0);
     }
+  };
+
+  const handleStartBlockMining = () => {
+    if (requiresUpgradeToEarn) {
+      promptUpgradeForEarning();
+      return;
+    }
+    if (remainingBlocksToday <= 0) {
+      showToast('Daily block limit reached! Upgrade to mine more blocks.');
+      return;
+    }
+    if (isMiningBlock || isCreditingBlock) return;
+
+    const rewardAmount = miningTierConfig.rewardPerBlock;
+    const maxBlocks = miningTierConfig.maxBlocksPerDay;
+    const baseRate = miningTierConfig.baseHashRate;
+    const startedAt = Date.now();
+
+    setIsMiningBlock(true);
+    setBlockProgress(3);
+    setMiningHash(generateBlockHash());
+    setMiningHashRate(baseRate.toFixed(2));
+
+    if (miningIntervalRef.current) {
+      clearInterval(miningIntervalRef.current);
+    }
+
+    let tickCount = 0;
+    miningIntervalRef.current = setInterval(() => {
+      tickCount += 1;
+      const elapsed = Date.now() - startedAt;
+      const pct = Math.min(100, Math.round((elapsed / BLOCK_MINING_DURATION_MS) * 100));
+      setBlockProgress(Math.max(3, pct));
+
+      if (tickCount % 3 === 0) {
+        setMiningHash(generateBlockHash());
+        const jitter = (Math.random() - 0.5) * 0.48;
+        setMiningHashRate(Math.max(1.2, baseRate + jitter).toFixed(2));
+      }
+
+      if (elapsed >= BLOCK_MINING_DURATION_MS) {
+        if (miningIntervalRef.current) {
+          clearInterval(miningIntervalRef.current);
+          miningIntervalRef.current = null;
+        }
+        setBlockProgress(100);
+        void creditCompletedBlock(rewardAmount, maxBlocks);
+      }
+    }, 100);
   };
 
   // Live ticker for Gold VIP AI Training session
@@ -2029,7 +2015,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     ecoin: 'Buy Ecoin Code',
     ecoin_payment: 'Complete Ecoin Payment',
     groups: 'EverMore Earner Groups',
-    earn: 'EverEarn Mining',
+    earn: 'Mine',
     airtime: 'Buy Airtime',
     data: 'Buy Data Bundle',
     support: 'Support Center',
@@ -2636,9 +2622,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         icon: TrendingUp,
                       },
                       {
-                        label: 'Earn',
+                        label: 'Mine',
                         page: 'earn' as SubPageType,
-                        icon: Coins,
+                        icon: Pickaxe,
                       },
                     ].map((action, idx) => {
                       const IconComp = action.icon;
@@ -4274,228 +4260,296 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </section>
         )}
 
-        {/* ==================== EVEREARN 2-MINUTE MINING PAGE ==================== */}
-        {subPage === 'earn' && (
-          <section className="space-y-4">
-            {requiresUpgradeToEarn ? (
-              <div className="rounded-3xl bg-white dark:bg-[#17092e] p-6 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
-                <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto">
-                  <Crown className="w-7 h-7" />
+        {/* ==================== MINE PAGE ==================== */}
+        {subPage === 'earn' && (() => {
+          const ringRadius = 102;
+          const ringCircumference = 2 * Math.PI * ringRadius;
+          const dailyProgressPct = Math.min(
+            100,
+            Math.round((blocksMinedToday / miningTierConfig.maxBlocksPerDay) * 100)
+          );
+          // Match the vibrant purple-to-blue arc around the dial
+          const visualArcFraction = isMiningBlock
+            ? Math.max(0.18, blockProgress / 100)
+            : isCreditingBlock
+            ? 1
+            : remainingBlocksToday === 0
+            ? 1
+            : 0.58;
+          const ringDashOffset = ringCircumference * (1 - visualArcFraction);
+
+          return (
+            <section className="space-y-4">
+              {requiresUpgradeToEarn ? (
+                <div className="rounded-3xl bg-white dark:bg-[#17092e] p-6 shadow-md border border-purple-100 dark:border-[#31175c] text-center space-y-4">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto">
+                    <Crown className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-base sm:text-lg font-extrabold text-[#1e1b4b] dark:text-white">
+                      Account Upgrade Required to Continue Mining
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed max-w-md mx-auto">
+                      Your dashboard balance has reached{' '}
+                      <strong className="text-[#1e1b4b] dark:text-white">
+                        ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
+                      </strong>{' '}
+                      on a Starter account. Upgrade to <strong>Silver</strong> or{' '}
+                      <strong>Gold VIP</strong> to mine more blocks daily and unlock higher rewards per block.
+                    </p>
+                  </div>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.97 }}
+                    onClick={() => navigateTo('upgrade')}
+                    className="w-full min-h-[48px] py-3 rounded-2xl bg-gradient-to-r from-[#0e8c85] to-[#0a6d68] hover:from-[#0c7e78] hover:to-[#085f5a] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4" />
+                    <span>Upgrade to mine more</span>
+                  </motion.button>
                 </div>
-                <div className="space-y-1.5">
-                  <h2 className="text-base sm:text-lg font-extrabold text-[#1e1b4b] dark:text-white">
-                    Account Upgrade Required to Continue Earning
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed max-w-md mx-auto">
-                    Your dashboard balance has reached{' '}
-                    <strong className="text-[#1e1b4b] dark:text-white">
-                      ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
-                    </strong>{' '}
-                    on a Starter account. Upgrade to <strong>Silver</strong> or{' '}
-                    <strong>Gold VIP</strong> to continue mining in EverEarn pools, claiming daily bonuses, and earning rewards.
-                  </p>
-                </div>
-                <motion.button
-                  type="button"
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.97 }}
-                  onClick={() => navigateTo('upgrade')}
-                  className="w-full min-h-[46px] py-3 rounded-2xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
-                >
-                  <Crown className="w-4 h-4" />
-                  <span>Upgrade Account Now</span>
-                </motion.button>
-              </div>
-            ) : (
-              <>
-                {/* Hero Mining Session Card */}
-                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#4c1d95] p-5 text-white shadow-[0_14px_34px_rgba(109,40,217,0.28)]">
-                  <div
-                    aria-hidden="true"
-                    className="balance-card-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent"
-                  />
-                  <div className="relative z-10 flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-semibold text-purple-200">
-                        EverEarn Mining Hub
-                      </p>
-                      <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5 leading-snug">
-                        Mine for 2 Minutes &amp; Earn Up to ₦4,500
-                      </h2>
-                      <p className="text-xs text-purple-100/90 mt-1 leading-relaxed">
-                        Join any available EverEarn pool below, let your 2-minute mining
-                        session complete, and claim instant Naira rewards straight to
-                        your EverMore balance.
-                      </p>
-                    </div>
-                    <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-                      <Cpu className="w-6 h-6 text-white" />
+              ) : (
+                <>
+                  {/* Top Deep Teal Available Balance Banner */}
+                  <div className="relative overflow-hidden rounded-[26px] bg-gradient-to-br from-[#0f8a83] via-[#0c726d] to-[#06524e] px-5 py-5 text-white shadow-[0_14px_30px_rgba(12,114,109,0.28)]">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-10 -right-10 w-44 h-44 rounded-full bg-white/10"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -bottom-16 right-8 w-40 h-40 rounded-full bg-teal-300/10"
+                    />
+                    <div className="relative z-10 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold tracking-wider uppercase text-teal-100/85">
+                          Available Balance
+                        </p>
+                        <p className="font-mono-num text-2xl sm:text-[28px] font-extrabold text-white tracking-tight mt-0.5 truncate">
+                          ₦
+                          {displayBalance.toLocaleString('en-NG', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                      </div>
+                      <div className="px-3.5 py-2 rounded-full bg-white/12 border border-white/25 text-white font-mono-num text-xs font-bold whitespace-nowrap shrink-0 backdrop-blur-xs">
+                        +₦{miningTierConfig.rewardPerBlock.toLocaleString('en-NG')} / block
+                      </div>
                     </div>
                   </div>
 
-                  {/* Active Mining Monitor */}
-                  {activeMining ? (
-                    <div className="relative z-10 mt-5 pt-4 border-t border-white/15 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="text-[11px] font-semibold text-purple-200">
-                            {isMiningComplete ? 'Mining Complete' : 'Active Mining Session'}
-                          </p>
-                          <p className="text-sm font-extrabold text-white mt-0.5">
-                            {activeMining.poolName}
-                          </p>
-                        </div>
-                        <div className="text-right">
-                          <p className="text-[11px] text-purple-200">
-                            {isMiningComplete ? 'Ready to Claim' : 'Time Remaining'}
-                          </p>
-                          <p className="font-mono-num text-lg font-extrabold text-white">
-                            {formatCountdownMMSS(miningRemainingSecs)}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Live Mined Counter + Progress Bar */}
-                      <div className="rounded-2xl bg-white/12 p-4 space-y-2.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs text-purple-100">Mined Reward</span>
-                          <span className="font-mono-num text-2xl font-extrabold text-white">
-                            ₦{liveMinedAmount.toLocaleString('en-NG')}
-                            <span className="text-xs font-semibold text-purple-200 ml-1">
-                              / ₦{activeMining.reward.toLocaleString('en-NG')}
-                            </span>
-                          </span>
-                        </div>
-
-                        <div className="w-full h-2.5 rounded-full bg-white/20 overflow-hidden">
-                          <motion.div
-                            animate={{ width: `${Math.round(miningProgress * 100)}%` }}
-                            transition={{ duration: 0.4, ease: 'easeOut' }}
-                            className="h-full rounded-full bg-gradient-to-r from-amber-300 via-white to-purple-200"
+                  {/* Center Mining Console Card */}
+                  <div className="rounded-[28px] bg-white dark:bg-[#17092e] border border-slate-100 dark:border-[#31175c] shadow-[0_12px_32px_rgba(15,23,42,0.06)] px-5 pt-7 pb-6 space-y-6">
+                    {/* Interactive Circular Mining Dial */}
+                    <div className="flex flex-col items-center justify-center">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: isMiningBlock || isCreditingBlock ? 1 : 0.96 }}
+                        onClick={handleStartBlockMining}
+                        aria-label={
+                          isMiningBlock
+                            ? `Mining block ${blockProgress}%`
+                            : remainingBlocksToday > 0
+                            ? 'Tap to mine a new block'
+                            : 'Daily block limit reached'
+                        }
+                        className="relative w-[228px] h-[228px] rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-4 focus-visible:ring-[#0d827c]/40 cursor-pointer select-none"
+                      >
+                        <svg
+                          viewBox="0 0 228 228"
+                          className="absolute inset-0 w-full h-full -rotate-90"
+                          aria-hidden="true"
+                        >
+                          <defs>
+                            <linearGradient id="mineRingGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#9333ea" />
+                              <stop offset="50%" stopColor="#6366f1" />
+                              <stop offset="100%" stopColor="#3b82f6" />
+                            </linearGradient>
+                          </defs>
+                          <circle
+                            cx="114"
+                            cy="114"
+                            r={ringRadius}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="12"
+                            className="text-slate-100 dark:text-[#261147]"
                           />
-                        </div>
+                          <circle
+                            cx="114"
+                            cy="114"
+                            r={ringRadius}
+                            fill="none"
+                            stroke="url(#mineRingGradient)"
+                            strokeWidth="12"
+                            strokeLinecap="round"
+                            strokeDasharray={ringCircumference}
+                            strokeDashoffset={ringDashOffset}
+                            style={{ transition: 'stroke-dashoffset 120ms linear' }}
+                          />
+                        </svg>
 
-                        <div className="flex items-center justify-between text-[11px] text-purple-100/90">
-                          <span>{Math.round(miningProgress * 100)}% mined</span>
-                          <span>2-minute cycle</span>
+                        {/* Inner Translucent Teal Disc */}
+                        <div className="relative w-[178px] h-[178px] rounded-full bg-gradient-to-b from-[#45c4bc] via-[#2ea9a1] to-[#218f88] dark:from-[#167b75] dark:via-[#0f5e59] dark:to-[#0a4440] border-2 border-[#7fe0d9]/80 dark:border-teal-400/35 shadow-[inset_0_4px_18px_rgba(255,255,255,0.45),0_10px_24px_rgba(13,148,136,0.2)] flex flex-col items-center justify-center text-center px-4 overflow-hidden">
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-3 inset-x-5 h-px bg-white/45 rounded-full"
+                          />
+                          {isMiningBlock || isCreditingBlock ? (
+                            <>
+                              <span className="font-mono-num text-[40px] leading-none font-black text-white tracking-tight drop-shadow-xs">
+                                {blockProgress}%
+                              </span>
+                              <span className="text-[11px] font-bold tracking-[0.22em] text-white/95 uppercase mt-1.5">
+                                {isCreditingBlock ? 'CREDITING...' : 'MINING...'}
+                              </span>
+                              <span className="font-mono-num text-[11px] text-white/90 mt-2">
+                                {miningHash}
+                              </span>
+                              <span className="font-mono-num text-[11px] font-semibold text-white/90 mt-0.5">
+                                {miningHashRate} MH/s
+                              </span>
+                            </>
+                          ) : remainingBlocksToday > 0 ? (
+                            <>
+                              <span className="font-mono-num text-[34px] leading-none font-black text-white tracking-tight drop-shadow-xs">
+                                MINE
+                              </span>
+                              <span className="text-[11px] font-bold tracking-[0.18em] text-white/95 uppercase mt-1.5">
+                                TAP TO START
+                              </span>
+                              <span className="font-mono-num text-[11px] text-white/90 mt-2">
+                                +₦{miningTierConfig.rewardPerBlock.toLocaleString('en-NG')} / block
+                              </span>
+                              <span className="font-mono-num text-[11px] font-semibold text-white/90 mt-0.5">
+                                {miningTierConfig.baseHashRate.toFixed(2)} MH/s
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="font-mono-num text-[36px] leading-none font-black text-white tracking-tight">
+                                100%
+                              </span>
+                              <span className="text-[11px] font-bold tracking-[0.16em] text-white/95 uppercase mt-1.5">
+                                DAILY LIMIT
+                              </span>
+                              <span className="text-[11px] text-white/90 mt-2">
+                                Upgrade to mine more
+                              </span>
+                            </>
+                          )}
                         </div>
+                      </motion.button>
+                    </div>
+
+                    {/* Blocks Mined Today Progress Bar */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-slate-700 dark:text-purple-100">
+                          <Layers className="w-4 h-4 text-[#0d827c] dark:text-teal-400 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold">
+                            Blocks mined today
+                          </span>
+                        </div>
+                        <span className="font-mono-num text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                          {blocksMinedToday} / {miningTierConfig.maxBlocksPerDay}
+                        </span>
                       </div>
 
-                      {isMiningComplete ? (
-                        <motion.button
-                          type="button"
-                          whileHover={{ scale: 1.01 }}
-                          whileTap={{ scale: 0.97 }}
-                          disabled={isClaimingMining}
-                          onClick={handleClaimEverEarnReward}
-                          className="w-full min-h-[46px] py-3 rounded-2xl bg-white hover:bg-purple-50 text-[#6d28d9] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-70"
-                        >
-                          {isClaimingMining ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="w-4 h-4" />
-                          )}
-                          <span>
-                            {isClaimingMining
-                              ? 'Crediting Balance...'
-                              : `Claim ₦${activeMining.reward.toLocaleString('en-NG')} Now`}
-                          </span>
-                        </motion.button>
-                      ) : (
-                        <div className="flex items-center justify-center gap-2 py-2 text-xs font-semibold text-purple-100">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Mining in progress... stay tuned for payout</span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="relative z-10 mt-4 pt-3.5 border-t border-white/15 flex items-center justify-between text-xs text-purple-100">
-                      <span>Pools Mined Today</span>
-                      <span className="font-mono-num font-extrabold text-white">
-                        {claimedMiningPools.length} / {EVEREARN_POOLS.length}
-                      </span>
-                    </div>
-                  )}
-                </div>
+                      <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-[#261147] overflow-hidden">
+                        <div
+                          style={{ width: `${dailyProgressPct}%` }}
+                          className="h-full rounded-full bg-gradient-to-r from-[#0e8f88] to-[#0a6d68] transition-all duration-300"
+                        />
+                      </div>
 
-                {/* Available EverEarn Join Pools */}
-                <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                        Available EverEarn Pools
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-0.5">
-                        Select a pool to join and mine for 2 minutes.
+                      <p className="text-xs text-center text-slate-500 dark:text-[#c4b5fd] pt-0.5">
+                        {isMiningBlock
+                          ? 'Mining a new block...'
+                          : isCreditingBlock
+                          ? 'Crediting reward to your balance...'
+                          : remainingBlocksToday === 0
+                          ? 'You have mined all available blocks for today.'
+                          : 'Tap the mining dial or rocket button to mine a new block.'}
                       </p>
                     </div>
-                    <span className="font-mono-num text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                      Up to ₦4,500
-                    </span>
+
+                    {/* Full-Width Solid Teal Upgrade CTA */}
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => navigateTo('upgrade')}
+                      className="w-full min-h-[50px] py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#0e8c85] to-[#0a6d68] hover:from-[#0c7e78] hover:to-[#085f5a] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(12,114,109,0.28)] cursor-pointer transition-all"
+                    >
+                      <Crown className="w-4 h-4 fill-current shrink-0" />
+                      <span>Upgrade to mine more</span>
+                    </motion.button>
                   </div>
 
-                  <div className="space-y-2.5">
-                    {EVEREARN_POOLS.map((pool) => {
-                      const isClaimed = claimedMiningPools.includes(pool.id);
-                      const isActiveThis = activeMining?.poolId === pool.id;
-                      const isDisabled =
-                        isClaimed || (Boolean(activeMining) && !isActiveThis);
+                  {/* Two Side-by-Side Stat Cards */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-slate-100 dark:border-[#31175c] p-4 shadow-xs space-y-2">
+                      <div className="flex items-center gap-1.5 text-slate-500 dark:text-[#c4b5fd]">
+                        <Coins className="w-4 h-4 text-[#0d827c] dark:text-teal-400 shrink-0" />
+                        <span className="text-[11px] font-bold tracking-wider uppercase">
+                          Per Block
+                        </span>
+                      </div>
+                      <p className="font-mono-num text-base sm:text-lg font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                        +₦{miningTierConfig.rewardPerBlock.toLocaleString('en-NG')}
+                        <span className="text-xs font-semibold text-slate-400 dark:text-[#b794f4] ml-1">
+                          NGN
+                        </span>
+                      </p>
+                    </div>
 
-                      return (
-                        <div
-                          key={pool.id}
-                          className={`p-4 rounded-2xl border transition-colors flex items-center justify-between gap-3 ${
-                            isActiveThis
-                              ? 'bg-[#f3e8ff] dark:bg-[#261147] border-[#7c3aed]'
-                              : 'bg-[#faf7ff] dark:bg-[#110622] border-purple-100 dark:border-[#331860]'
-                          }`}
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <p className="text-xs sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                                {pool.name}
-                              </p>
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                              {pool.subtitle}
-                            </p>
-                            <div className="flex items-center gap-2 text-[11px] font-bold text-[#7c3aed] dark:text-[#c084fc] pt-0.5">
-                              <span className="font-mono-num">
-                                +₦{pool.reward.toLocaleString('en-NG')}
-                              </span>
-                              <span aria-hidden="true" className="opacity-50">·</span>
-                              <span>2 min mining</span>
-                            </div>
-                          </div>
-
-                          <motion.button
-                            type="button"
-                            whileTap={{ scale: isDisabled ? 1 : 0.95 }}
-                            disabled={isDisabled || isActiveThis}
-                            onClick={() => handleJoinEverEarnPool(pool)}
-                            className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                              isClaimed
-                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 cursor-default'
-                                : isActiveThis
-                                ? 'bg-[#7c3aed] text-white cursor-default'
-                                : 'bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-45 disabled:cursor-not-allowed text-white shadow-xs'
-                            }`}
-                          >
-                            {isClaimed
-                              ? 'Claimed'
-                              : isActiveThis
-                              ? isMiningComplete
-                                ? 'Ready'
-                                : 'Mining...'
-                              : 'Join & Mine'}
-                          </motion.button>
-                        </div>
-                      );
-                    })}
+                    <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-slate-100 dark:border-[#31175c] p-4 shadow-xs space-y-2">
+                      <div className="flex items-center gap-1.5 text-slate-500 dark:text-[#c4b5fd]">
+                        <Gauge className="w-4 h-4 text-[#0d827c] dark:text-teal-400 shrink-0" />
+                        <span className="text-[11px] font-bold tracking-wider uppercase">
+                          Remaining
+                        </span>
+                      </div>
+                      <p className="font-mono-num text-base sm:text-lg font-extrabold text-[#1e1b4b] dark:text-white">
+                        {remainingBlocksToday}
+                        <span className="text-xs font-semibold text-slate-400 dark:text-[#b794f4] ml-1.5">
+                          blocks
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
+
+                  {/* Bottom Center Circular Rocket Action Button */}
+                  <div className="flex justify-center -mt-1 pb-1">
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.05 }}
+                      whileTap={{ scale: 0.93 }}
+                      onClick={
+                        remainingBlocksToday > 0
+                          ? handleStartBlockMining
+                          : () => navigateTo('upgrade')
+                      }
+                      aria-label={
+                        remainingBlocksToday > 0
+                          ? 'Mine next block'
+                          : 'Upgrade to mine more blocks'
+                      }
+                      className="w-14 h-14 rounded-full bg-gradient-to-br from-[#0f8a83] to-[#075e59] hover:from-[#0c7a74] hover:to-[#054e4a] text-white shadow-[0_10px_24px_rgba(12,114,109,0.38)] ring-4 ring-white dark:ring-[#0f051d] flex items-center justify-center cursor-pointer transition-colors"
+                    >
+                      {isMiningBlock || isCreditingBlock ? (
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                      ) : (
+                        <Rocket className="w-6 h-6" />
+                      )}
+                    </motion.button>
+                  </div>
+                </>
+              )}
 
             {/* Gold VIP Exclusive AI Training Card */}
             <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
@@ -4640,7 +4694,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               )}
             </div>
           </section>
-        )}
+          );
+        })()}
 
         {/* ==================== GROUPS PAGE ==================== */}
         {subPage === 'groups' && (
@@ -5227,7 +5282,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               { label: 'Upgrade Account', page: 'upgrade' as SubPageType, icon: Crown },
               { label: 'Watch to Earn', page: 'watch_earn' as SubPageType, icon: PlayCircle },
               { label: 'History', page: 'history' as SubPageType, icon: History },
-              { label: 'Earn (EverEarn)', page: 'earn' as SubPageType, icon: Coins },
+              { label: 'Mine', page: 'earn' as SubPageType, icon: Pickaxe },
               { label: 'Earner Groups', page: 'groups' as SubPageType, icon: Building2 },
               { label: 'Airtime & Data', page: 'airtime' as SubPageType, icon: Smartphone },
               { label: 'Invite Friends', page: 'invite' as SubPageType, icon: UserPlus },
