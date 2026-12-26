@@ -18,7 +18,7 @@ create table if not exists public.profiles (
   transactions jsonb not null default '[]'::jsonb,
   watched_video_ids text[] not null default '{}',
   account_tier text not null default 'Starter'
-    check (account_tier in ('Starter', 'Silver', 'Gold VIP')),
+    check (account_tier in ('Starter', 'Silver', 'Gold VIP', 'Platinum Pro', 'Diamond Elite', 'Royal Apex')),
   referral_code text unique not null,
   referred_by text,
   is_banned boolean not null default false,
@@ -82,7 +82,7 @@ create table if not exists public.upgrade_submissions (
   user_id uuid not null references public.profiles(id) on delete cascade,
   user_name text not null,
   user_email text not null,
-  tier text not null check (tier in ('Silver', 'Gold VIP')),
+  tier text not null check (tier in ('Silver', 'Gold VIP', 'Platinum Pro', 'Diamond Elite', 'Royal Apex')),
   amount numeric(14, 2) not null check (amount > 0),
   receipt_name text not null,
   receipt_preview_url text,

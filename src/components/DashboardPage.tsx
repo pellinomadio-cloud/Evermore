@@ -58,6 +58,7 @@ import { GpayLogo } from './GpayLogo';
 import { UserAccount } from './AuthPage';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
+  AccountTier,
   addEcoinSubmission,
   addUpgradeSubmission,
   AppNotification,
@@ -96,8 +97,114 @@ import {
   TransactionEntry,
   updateUserWallet,
   UpgradeSubmission,
+  UpgradeTier,
   verifyAdminAccessKey,
 } from '../utils/evermoreStore';
+
+const ACCOUNT_TIER_RANK: Record<AccountTier, number> = {
+  Starter: 0,
+  Silver: 1,
+  'Gold VIP': 2,
+  'Platinum Pro': 3,
+  'Diamond Elite': 4,
+  'Royal Apex': 5,
+};
+
+const TIER_MINING_CONFIG: Record<
+  AccountTier,
+  { maxBlocksPerDay: number; rewardPerBlock: number; baseHashRate: number; aiTrainingReward: number }
+> = {
+  Starter: { maxBlocksPerDay: 15, rewardPerBlock: 1500, baseHashRate: 2.67, aiTrainingReward: 0 },
+  Silver: { maxBlocksPerDay: 25, rewardPerBlock: 3000, baseHashRate: 3.54, aiTrainingReward: 0 },
+  'Gold VIP': { maxBlocksPerDay: 40, rewardPerBlock: 5000, baseHashRate: 4.82, aiTrainingReward: 8500 },
+  'Platinum Pro': { maxBlocksPerDay: 55, rewardPerBlock: 8500, baseHashRate: 6.75, aiTrainingReward: 15000 },
+  'Diamond Elite': { maxBlocksPerDay: 75, rewardPerBlock: 15000, baseHashRate: 9.4, aiTrainingReward: 25000 },
+  'Royal Apex': { maxBlocksPerDay: 100, rewardPerBlock: 25000, baseHashRate: 14.2, aiTrainingReward: 40000 },
+};
+
+const NEXT_UPGRADE_HINT: Record<AccountTier, string | null> = {
+  Starter: 'Silver earns ₦3,000/block · Gold VIP earns ₦5,000/block · up to ₦25,000/block on Royal Apex',
+  Silver: 'Upgrade to Gold VIP (₦5,000/block) or higher tiers up to Royal Apex (₦25,000/block)',
+  'Gold VIP': 'Upgrade to Platinum Pro (₦8,500/block · 55 blocks/day) for faster earnings',
+  'Platinum Pro': 'Upgrade to Diamond Elite (₦15,000/block · 75 blocks/day) for higher rewards',
+  'Diamond Elite': 'Upgrade to Royal Apex (₦25,000/block · 100 blocks/day) for maximum rewards',
+  'Royal Apex': null,
+};
+
+interface UpgradePlanOption {
+  tier: UpgradeTier;
+  title: string;
+  fee: number;
+  badge?: string;
+  accent: 'slate' | 'purple' | 'indigo' | 'teal' | 'amber';
+  benefits: string[];
+}
+
+const UPGRADE_PLAN_OPTIONS: UpgradePlanOption[] = [
+  {
+    tier: 'Silver',
+    title: 'Silver Tier',
+    fee: 25000,
+    accent: 'slate',
+    benefits: [
+      'Boosts mining to +₦3,000/block · 25 blocks/day (up to ₦75,000/day)',
+      'Faster 3.54 MH/s mining hash rate',
+      'Removes ₦600,800 Starter earning cap permanently',
+      'Unlocks Watch to Earn, Airtime & Data purchases',
+    ],
+  },
+  {
+    tier: 'Gold VIP',
+    title: 'Gold VIP Tier',
+    fee: 50000,
+    badge: 'Popular',
+    accent: 'purple',
+    benefits: [
+      'Boosts mining to +₦5,000/block · 40 blocks/day (up to ₦200,000/day)',
+      'Unlocks daily AI Model Training (+₦8,500/day)',
+      '4.82 MH/s mining speed & priority Ecoin review',
+      'Includes Watch to Earn, Airtime/Data & no earning cap',
+    ],
+  },
+  {
+    tier: 'Platinum Pro',
+    title: 'Platinum Pro Tier',
+    fee: 100000,
+    accent: 'indigo',
+    benefits: [
+      'Boosts mining to +₦8,500/block · 55 blocks/day (up to ₦467,500/day)',
+      'Upgraded AI Model Training reward (+₦15,000/day)',
+      'High-speed 6.75 MH/s mining node & fast-track payouts',
+      'Priority VIP support plus all Silver & Gold VIP unlocks',
+    ],
+  },
+  {
+    tier: 'Diamond Elite',
+    title: 'Diamond Elite Tier',
+    fee: 200000,
+    badge: 'Best Value',
+    accent: 'teal',
+    benefits: [
+      'Boosts mining to +₦15,000/block · 75 blocks/day (up to ₦1,125,000/day)',
+      'High-yield AI Model Training reward (+₦25,000/day)',
+      'Turbo 9.40 MH/s mining node & express withdrawal queue',
+      'Dedicated VIP support & zero earning limits',
+    ],
+  },
+  {
+    tier: 'Royal Apex',
+    title: 'Royal Apex Tier',
+    fee: 350000,
+    badge: 'Max Rewards',
+    accent: 'amber',
+    benefits: [
+      'Maximum mining at +₦25,000/block · 100 blocks/day (up to ₦2,500,000/day)',
+      'Maximum AI Model Training reward (+₦40,000/day)',
+      'Ultra 14.20 MH/s flagship node & fastest Ecoin/payout clearance',
+      'All EverMore VIP privileges, priority support & unlimited earning',
+    ],
+  },
+];
 
 interface DashboardPageProps {
   user: UserAccount;
@@ -351,7 +458,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>(
     initialCachedWallet?.watchedVideoIds ?? []
   );
-  const [accountTier, setAccountTier] = useState<'Starter' | 'Silver' | 'Gold VIP'>(
+  const [accountTier, setAccountTier] = useState<AccountTier>(
     initialCachedWallet?.accountTier ?? 'Starter'
   );
   const [activeWatchVideo, setActiveWatchVideo] = useState<{
@@ -395,8 +502,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     blocksMinedToday,
   };
 
-  // Gold VIP AI Training State (2-minute automated training session)
-  const AI_TRAINING_REWARD = 8500;
+  // VIP AI Training State (2-minute automated training session for Gold VIP & higher)
+  const hasAiTrainingAccess = ACCOUNT_TIER_RANK[accountTier] >= ACCOUNT_TIER_RANK['Gold VIP'];
+  const AI_TRAINING_REWARD = TIER_MINING_CONFIG[accountTier].aiTrainingReward || 8500;
   const AI_TRAINING_DURATION_SECS = 120;
   const aiTrainingSessionKey = `evermore_ai_training_active_${user.uid}`;
   const aiTrainingClaimedKey = `evermore_ai_training_claimed_${user.uid}_${getLocalDateKey()}`;
@@ -471,7 +579,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   // Upgrade Plan Payment & Approval State
   const [selectedUpgradePlan, setSelectedUpgradePlan] = useState<{
-    tier: 'Silver' | 'Gold VIP';
+    tier: UpgradeTier;
     fee: number;
   }>({ tier: 'Silver', fee: 25000 });
   const [isLoadingUpgradePayment, setIsLoadingUpgradePayment] = useState(false);
@@ -731,7 +839,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     lastClaimDate?: string | null;
     transactions?: TransactionEntry[];
     watchedVideoIds?: string[];
-    accountTier?: 'Starter' | 'Silver' | 'Gold VIP';
+    accountTier?: AccountTier;
   }) => {
     const nextBalance = overrides.balance ?? balance;
     saveCachedWallet({
@@ -1018,12 +1126,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   // Tier-based Block Mining Config (Upgrading increases both daily blocks & reward per block)
-  const miningTierConfig =
-    accountTier === 'Gold VIP'
-      ? { maxBlocksPerDay: 40, rewardPerBlock: 5000, baseHashRate: 4.82 }
-      : accountTier === 'Silver'
-      ? { maxBlocksPerDay: 25, rewardPerBlock: 3000, baseHashRate: 3.54 }
-      : { maxBlocksPerDay: 15, rewardPerBlock: 1500, baseHashRate: 2.67 };
+  const miningTierConfig = TIER_MINING_CONFIG[accountTier];
 
   const remainingBlocksToday = Math.max(
     0,
@@ -1194,9 +1297,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     : 0;
 
   const handleStartAiTraining = () => {
-    if (accountTier !== 'Gold VIP') {
+    if (!hasAiTrainingAccess) {
       showToast(
-        'AI Training requires the Gold VIP tier. Upgrade to Gold VIP to start AI Training.'
+        'AI Training requires Gold VIP or a higher tier. Upgrade your account to start AI Training.'
       );
       navigateTo('upgrade');
       return;
@@ -1223,12 +1326,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     } catch {
       // ignore storage errors
     }
-    showToast('AI Training started! Complete the 2-minute training cycle to claim ₦8,500.');
+    showToast(
+      `AI Training started! Complete the 2-minute training cycle to claim ₦${AI_TRAINING_REWARD.toLocaleString('en-NG')}.`
+    );
   };
 
   const handleClaimAiTrainingReward = async () => {
-    if (accountTier !== 'Gold VIP') {
-      showToast('AI Training requires the Gold VIP tier.');
+    if (!hasAiTrainingAccess) {
+      showToast('AI Training requires Gold VIP or a higher tier.');
       navigateTo('upgrade');
       return;
     }
@@ -1237,7 +1342,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     const reward = activeAiTraining.reward;
     const nextBalance = balance + reward;
     const nextEarned = earnedTotal + reward;
-    const entry = createTransactionEntry('Gold VIP AI Training Reward', reward, 'credit');
+    const entry = createTransactionEntry(`${accountTier} AI Training Reward`, reward, 'credit');
     const nextTransactions = [entry, ...transactions].slice(0, 50);
 
     setIsClaimingAiTraining(true);
@@ -1272,7 +1377,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       setBalanceDelta(reward);
       setTimeout(() => setBalanceDelta(null), 2200);
-      showToast(`+₦${reward.toLocaleString('en-NG')} Gold VIP AI Training reward added!`);
+      showToast(`+₦${reward.toLocaleString('en-NG')} ${accountTier} AI Training reward added!`);
     } catch (err) {
       const errText = err instanceof Error ? err.message : '';
       if (errText.toLowerCase().includes('permission') || errText.toLowerCase().includes('row-level security')) {
@@ -1492,7 +1597,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  const handleStartUpgradePayment = (tier: 'Silver' | 'Gold VIP', fee: number) => {
+  const handleStartUpgradePayment = (tier: UpgradeTier, fee: number) => {
     if (!isOnlineRef.current) {
       showToast('You are offline. Connect to the internet to open the Upgrade page.');
       return;
@@ -3634,7 +3739,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed">
                     Your account is currently on the <strong>Starter</strong> tier.
-                    Please upgrade your account to Silver or Gold VIP to buy{' '}
+                    Please upgrade your account to Silver or a higher VIP tier to buy{' '}
                     {subPage === 'airtime' ? 'Airtime' : 'Data'}.
                   </p>
                 </div>
@@ -3724,7 +3829,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* ==================== UPGRADE PAGE ==================== */}
         {subPage === 'upgrade' && isOnline && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
-            <div className="p-3.5 rounded-xl bg-[#f3e8ff] dark:bg-[#220e42] flex items-center justify-between">
+            <div className="p-3.5 rounded-xl bg-[#f3e8ff] dark:bg-[#220e42] flex items-center justify-between gap-3">
               <div>
                 <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
                   Current Account Tier
@@ -3732,8 +3837,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <h2 className="text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
                   {accountTier} Member
                 </h2>
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-[#d8b4fe] mt-0.5">
+                  Mining: +₦{miningTierConfig.rewardPerBlock.toLocaleString('en-NG')}/block ·{' '}
+                  {miningTierConfig.maxBlocksPerDay} blocks/day
+                </p>
               </div>
-              <Crown className="w-6 h-6 text-[#7c3aed] dark:text-[#c084fc]" />
+              <Crown className="w-6 h-6 text-[#7c3aed] dark:text-[#c084fc] shrink-0" />
             </div>
 
             {pendingUpgradeSub && (
@@ -3772,60 +3881,131 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     Earning Paused at ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
                   </p>
                   <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
-                    Your Starter balance has hit the ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} limit. Upgrade to Silver or Gold VIP below to resume Daily Claim, EverEarn Mining, Watch to Earn, and Referral earnings without limits.
+                    Your Starter balance has hit the ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')} limit. Upgrade to any plan below to remove the cap and boost your daily mining and bonus earnings.
                   </p>
                 </div>
               </div>
             )}
 
-            <div className="space-y-3">
-              {[
-                {
-                  tier: 'Silver' as const,
-                  title: 'Silver Tier',
-                  perk: 'Boosts mining earnings to +₦3,000/block (25 blocks/day — up to ₦75,000/day), removes ₦600,800 cap & unlocks Watch to Earn',
-                  fee: 25000,
-                },
-                {
-                  tier: 'Gold VIP' as const,
-                  title: 'Gold VIP Tier',
-                  perk: 'Boosts mining earnings to +₦5,000/block (40 blocks/day — up to ₦200,000/day), unlocks AI Training (+₦8,500), Watch to Earn & priority Ecoin payouts',
-                  fee: 50000,
-                },
-              ].map((plan) => {
+            <div className="space-y-3.5">
+              {UPGRADE_PLAN_OPTIONS.map((plan) => {
+                const planRank = ACCOUNT_TIER_RANK[plan.tier];
+                const currentRank = ACCOUNT_TIER_RANK[accountTier];
                 const isCurrent = accountTier === plan.tier;
+                const isLowerTier = planRank < currentRank;
                 const isBlockedByPending = Boolean(pendingUpgradeSub);
+                const isDisabled = isCurrent || isLowerTier || isBlockedByPending;
+                const planStats = TIER_MINING_CONFIG[plan.tier];
+                const maxDailyMining = planStats.rewardPerBlock * planStats.maxBlocksPerDay;
+
+                const cardAccentClasses =
+                  plan.accent === 'amber'
+                    ? 'bg-gradient-to-br from-[#fffbeb] via-[#faf5ff] to-[#f3e8ff] dark:from-[#261508] dark:via-[#1b0b33] dark:to-[#140729] border-amber-300 dark:border-amber-600/60 shadow-sm'
+                    : plan.accent === 'teal'
+                    ? 'bg-gradient-to-br from-[#f0fdfa] via-[#faf7ff] to-[#f5f3ff] dark:from-[#082224] dark:via-[#160a2c] dark:to-[#110622] border-teal-300 dark:border-teal-600/60 shadow-sm'
+                    : plan.accent === 'indigo'
+                    ? 'bg-gradient-to-br from-[#eef2ff] via-[#faf7ff] to-[#f5f3ff] dark:from-[#121138] dark:via-[#15092b] dark:to-[#110622] border-indigo-200 dark:border-indigo-700/60'
+                    : plan.accent === 'purple'
+                    ? 'bg-[#faf7ff] dark:bg-[#140729] border-purple-300 dark:border-[#5b21b6] shadow-xs'
+                    : 'bg-[#faf7ff] dark:bg-[#110622] border-purple-200 dark:border-[#331860]';
+
+                const badgeClasses =
+                  plan.accent === 'amber'
+                    ? 'bg-amber-500 text-amber-950'
+                    : plan.accent === 'teal'
+                    ? 'bg-[#0d827c] text-white'
+                    : 'bg-[#7c3aed] text-white';
+
+                const ctaClasses = isDisabled
+                  ? 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] cursor-not-allowed opacity-75'
+                  : plan.accent === 'amber'
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-amber-950 shadow-sm cursor-pointer'
+                  : plan.accent === 'teal'
+                  ? 'bg-gradient-to-r from-[#0e8c85] to-[#0a6d68] hover:from-[#0c7e78] hover:to-[#085f5a] text-white shadow-sm cursor-pointer'
+                  : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer';
+
                 return (
                   <div
                     key={plan.tier}
-                    className="p-4 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] space-y-2.5"
+                    className={`p-4 rounded-2xl border space-y-3 ${cardAccentClasses}`}
                   >
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white">
-                        {plan.title}
-                      </p>
-                      <span className="font-mono-num text-xs font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                            {plan.title}
+                          </p>
+                          {plan.badge && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide uppercase ${badgeClasses}`}
+                            >
+                              {plan.badge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-[#c4b5fd]">
+                          Up to ₦{maxDailyMining.toLocaleString('en-NG')}/day from mining
+                        </p>
+                      </div>
+                      <span className="font-mono-num text-sm font-extrabold text-[#7c3aed] dark:text-[#c084fc] shrink-0">
                         ₦{plan.fee.toLocaleString('en-NG')}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-600 dark:text-[#c4b5fd]">
-                      {plan.perk}
-                    </p>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="rounded-xl bg-white/80 dark:bg-[#0f051d]/70 border border-purple-100 dark:border-[#31175c] px-2.5 py-2">
+                        <p className="text-[10px] text-slate-500 dark:text-[#b794f4] font-semibold">
+                          Per Block
+                        </p>
+                        <p className="font-mono-num text-xs font-extrabold text-[#1e1b4b] dark:text-white mt-0.5">
+                          +₦{planStats.rewardPerBlock.toLocaleString('en-NG')}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/80 dark:bg-[#0f051d]/70 border border-purple-100 dark:border-[#31175c] px-2.5 py-2">
+                        <p className="text-[10px] text-slate-500 dark:text-[#b794f4] font-semibold">
+                          Daily Limit
+                        </p>
+                        <p className="font-mono-num text-xs font-extrabold text-[#1e1b4b] dark:text-white mt-0.5">
+                          {planStats.maxBlocksPerDay} blocks
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/80 dark:bg-[#0f051d]/70 border border-purple-100 dark:border-[#31175c] px-2.5 py-2">
+                        <p className="text-[10px] text-slate-500 dark:text-[#b794f4] font-semibold">
+                          AI Bonus
+                        </p>
+                        <p className="font-mono-num text-xs font-extrabold text-[#1e1b4b] dark:text-white mt-0.5">
+                          {planStats.aiTrainingReward > 0
+                            ? `+₦${planStats.aiTrainingReward.toLocaleString('en-NG')}`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <ul className="space-y-1.5">
+                      {plan.benefits.map((benefit) => (
+                        <li
+                          key={benefit}
+                          className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-[#d8b4fe] leading-relaxed"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#7c3aed] dark:text-[#c084fc] shrink-0 mt-0.5" />
+                          <span>{benefit}</span>
+                        </li>
+                      ))}
+                    </ul>
+
                     <button
                       type="button"
-                      disabled={isCurrent || isBlockedByPending}
+                      disabled={isDisabled}
                       onClick={() => handleStartUpgradePayment(plan.tier, plan.fee)}
-                      className={`w-full py-2.5 rounded-full font-bold text-xs ${
-                        isCurrent || isBlockedByPending
-                          ? 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] cursor-not-allowed opacity-75'
-                          : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer'
-                      }`}
+                      className={`w-full py-2.5 rounded-full font-extrabold text-xs transition-colors ${ctaClasses}`}
                     >
                       {isCurrent
                         ? 'Active Plan'
-                        : isBlockedByPending
-                          ? 'Awaiting Review of Current Upload'
-                          : `Select ${plan.title}`}
+                        : isLowerTier
+                          ? 'Included in Your Plan'
+                          : isBlockedByPending
+                            ? 'Awaiting Review of Current Upload'
+                            : `Upgrade to ${plan.title}`}
                     </button>
                   </div>
                 );
@@ -4118,7 +4298,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#c4b5fd] leading-relaxed">
                     Your account is currently on the <strong>Starter</strong> tier.
-                    Please upgrade your account to Silver or Gold VIP to unlock
+                    Please upgrade your account to Silver or a higher VIP tier to unlock
                     Watch to Earn.
                   </p>
                 </div>
@@ -4294,8 +4474,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <strong className="text-[#1e1b4b] dark:text-white">
                         ₦{EARNING_UPGRADE_CAP.toLocaleString('en-NG')}
                       </strong>{' '}
-                      on a Starter account. Upgrade to <strong>Silver</strong> or{' '}
-                      <strong>Gold VIP</strong> to mine more blocks daily and unlock higher rewards per block.
+                      on a Starter account. Upgrade to <strong>Silver</strong>,{' '}
+                      <strong>Gold VIP</strong>, or a higher VIP tier to mine more blocks daily and unlock higher rewards per block.
                     </p>
                   </div>
                   <motion.button
@@ -4488,17 +4668,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       >
                         <Crown className="w-4 h-4 fill-current shrink-0" />
                         <span>
-                          {accountTier === 'Gold VIP'
-                            ? 'Gold VIP Max Mining Active'
+                          {accountTier === 'Royal Apex'
+                            ? 'Royal Apex Max Mining Active'
                             : 'Upgrade to mine more'}
                         </span>
                       </motion.button>
                       <p className="text-[11px] text-center text-slate-500 dark:text-[#c4b5fd]">
-                        {accountTier === 'Gold VIP'
-                          ? 'Gold VIP active · Earning maximum ₦5,000/block (40 blocks/day)'
-                          : accountTier === 'Silver'
-                          ? 'Silver active (₦3,000/block) · Upgrade to Gold VIP for ₦5,000/block & 40 blocks/day'
-                          : 'Starter (₦1,500/block) · Silver earns ₦3,000/block · Gold VIP earns ₦5,000/block'}
+                        {NEXT_UPGRADE_HINT[accountTier]
+                          ? `${accountTier} active (₦${miningTierConfig.rewardPerBlock.toLocaleString('en-NG')}/block) · ${NEXT_UPGRADE_HINT[accountTier]}`
+                          : `Royal Apex active · Earning maximum ₦${miningTierConfig.rewardPerBlock.toLocaleString('en-NG')}/block (${miningTierConfig.maxBlocksPerDay} blocks/day)`}
                       </p>
                     </div>
                   </div>
@@ -4564,7 +4742,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </>
               )}
 
-            {/* Gold VIP Exclusive AI Training Card */}
+            {/* VIP Exclusive AI Training Card (Gold VIP & Above) */}
             <div className="rounded-2xl bg-white dark:bg-[#17092e] p-4 sm:p-5 shadow-sm border border-purple-100 dark:border-[#31175c] space-y-3.5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
@@ -4578,7 +4756,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </h3>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
                         <Crown className="w-3 h-3" />
-                        <span>Gold VIP Tier</span>
+                        <span>{hasAiTrainingAccess ? `${accountTier} Tier` : 'Gold VIP & Above'}</span>
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-0.5 leading-relaxed">
@@ -4592,13 +4770,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
 
-              {accountTier !== 'Gold VIP' ? (
+              {!hasAiTrainingAccess ? (
                 <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200/80 dark:border-[#331860] p-3.5 space-y-3">
                   <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-[#c4b5fd]">
                     <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <span>
-                      Your current account tier is <strong>{accountTier}</strong>. Upgrade to the{' '}
-                      <strong className="text-[#1e1b4b] dark:text-white">Gold VIP Tier</strong> to unlock and start AI Training.
+                      Your current account tier is <strong>{accountTier}</strong>. Upgrade to{' '}
+                      <strong className="text-[#1e1b4b] dark:text-white">Gold VIP or higher</strong>{' '}
+                      (up to +₦40,000/day on Royal Apex) to unlock and start AI Training.
                     </span>
                   </div>
                   <motion.button
@@ -4609,7 +4788,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#6d28d9] hover:from-[#6d28d9] hover:to-[#5b21b6] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                   >
                     <Crown className="w-4 h-4 text-amber-300" />
-                    <span>Start AI Training (Gold VIP Required)</span>
+                    <span>Start AI Training (Gold VIP+ Required)</span>
                   </motion.button>
                 </div>
               ) : activeAiTraining ? (
@@ -4620,7 +4799,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         {isAiTrainingComplete ? 'AI Training Complete' : 'AI Training Running'}
                       </p>
                       <p className="text-xs sm:text-sm font-extrabold text-white mt-0.5">
-                        EverMore Neural Node · Gold VIP
+                        EverMore Neural Node · {accountTier}
                       </p>
                     </div>
                     <div className="text-right">

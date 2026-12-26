@@ -10,6 +10,37 @@ export interface TransactionEntry {
   date: string;
 }
 
+export type UpgradeTier =
+  | 'Silver'
+  | 'Gold VIP'
+  | 'Platinum Pro'
+  | 'Diamond Elite'
+  | 'Royal Apex';
+
+export type AccountTier = 'Starter' | UpgradeTier;
+
+const VALID_UPGRADE_TIERS: readonly UpgradeTier[] = [
+  'Silver',
+  'Gold VIP',
+  'Platinum Pro',
+  'Diamond Elite',
+  'Royal Apex',
+];
+
+export function parseUpgradeTier(raw: unknown): UpgradeTier {
+  if (typeof raw === 'string' && (VALID_UPGRADE_TIERS as readonly string[]).includes(raw)) {
+    return raw as UpgradeTier;
+  }
+  return 'Silver';
+}
+
+export function parseAccountTier(raw: unknown): AccountTier {
+  if (typeof raw === 'string' && (VALID_UPGRADE_TIERS as readonly string[]).includes(raw)) {
+    return raw as UpgradeTier;
+  }
+  return 'Starter';
+}
+
 export interface UserWalletData {
   uid: string;
   name: string;
@@ -23,7 +54,7 @@ export interface UserWalletData {
   lastClaimDate: string | null;
   transactions: TransactionEntry[];
   watchedVideoIds: string[];
-  accountTier: 'Starter' | 'Silver' | 'Gold VIP';
+  accountTier: AccountTier;
   referralCode: string;
   referredBy: string | null;
   isBanned?: boolean;
@@ -70,7 +101,7 @@ export interface UpgradeSubmission {
   userId: string;
   userName: string;
   userEmail: string;
-  tier: 'Silver' | 'Gold VIP';
+  tier: UpgradeTier;
   amount: number;
   receiptName: string;
   receiptPreviewUrl?: string;
@@ -328,10 +359,7 @@ export function loadCachedWallet(uid: string): UserWalletData | null {
       lastClaimDate: typeof parsed.lastClaimDate === 'string' ? parsed.lastClaimDate : null,
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       watchedVideoIds: Array.isArray(parsed.watchedVideoIds) ? parsed.watchedVideoIds : [],
-      accountTier:
-        parsed.accountTier === 'Silver' || parsed.accountTier === 'Gold VIP'
-          ? parsed.accountTier
-          : 'Starter',
+      accountTier: parseAccountTier(parsed.accountTier),
       referralCode:
         typeof parsed.referralCode === 'string' && parsed.referralCode.trim()
           ? parsed.referralCode.trim().toUpperCase()
@@ -437,9 +465,7 @@ function mapProfileRow(row: Record<string, unknown>, fallbackName = 'User', fall
     typeof row.referral_code === 'string' && row.referral_code.trim()
       ? row.referral_code.trim().toUpperCase()
       : generateReferralCode(uid);
-  const rawTier = row.account_tier;
-  const accountTier: 'Starter' | 'Silver' | 'Gold VIP' =
-    rawTier === 'Silver' || rawTier === 'Gold VIP' ? rawTier : 'Starter';
+  const accountTier: AccountTier = parseAccountTier(row.account_tier);
 
   return {
     uid,
@@ -493,7 +519,7 @@ function mapUpgradeSubmissionRow(row: Record<string, unknown>): UpgradeSubmissio
     userId: String(row.user_id || ''),
     userName: typeof row.user_name === 'string' ? row.user_name : 'User',
     userEmail: typeof row.user_email === 'string' ? row.user_email : '',
-    tier: row.tier === 'Gold VIP' ? 'Gold VIP' : 'Silver',
+    tier: parseUpgradeTier(row.tier),
     amount: toSafeNumber(row.amount, 0),
     receiptName: typeof row.receipt_name === 'string' ? row.receipt_name : 'receipt',
     receiptPreviewUrl:
@@ -885,7 +911,7 @@ export async function updateUserWallet(
   fallbackProfile?: {
     name: string;
     email: string;
-    accountTier?: 'Starter' | 'Silver' | 'Gold VIP';
+    accountTier?: AccountTier;
     createdAt?: string;
     referralCode?: string;
   }
@@ -1598,7 +1624,7 @@ export function subscribeUserPendingUpgradeSubmission(
 
 export async function approveUpgradeSubmission(
   submission: UpgradeSubmission
-): Promise<'Silver' | 'Gold VIP'> {
+): Promise<UpgradeTier> {
   const { error: subErr } = await supabase
     .from('upgrade_submissions')
     .update({ status: 'approved' })
