@@ -89,6 +89,8 @@ export interface SupportMessage {
   id: string;
   sender: 'user' | 'admin';
   text: string;
+  imageUrl?: string;
+  imageName?: string;
   createdAt: string;
 }
 
@@ -377,6 +379,42 @@ export async function compressReceiptFile(file: File): Promise<string | undefine
   });
 }
 
+export async function compressSupportImage(file: File): Promise<string | undefined> {
+  if (!file.type.startsWith('image/')) return undefined;
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        resolve(undefined);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 800;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(undefined);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let compressed = canvas.toDataURL('image/jpeg', 0.68);
+        if (compressed.length >= 380_000) {
+          compressed = canvas.toDataURL('image/jpeg', 0.45);
+        }
+        resolve(compressed.length < 480_000 ? compressed : undefined);
+      };
+      img.onerror = () => resolve(undefined);
+      img.src = reader.result;
+    };
+    reader.onerror = () => resolve(undefined);
+    reader.readAsDataURL(file);
+  });
+}
+
 // ==================== ROW MAPPERS ====================
 
 function mapProfileRow(row: Record<string, unknown>, fallbackName = 'User', fallbackEmail = ''): UserWalletData {
@@ -456,13 +494,24 @@ function mapSupportThreadRow(row: Record<string, unknown>): SupportThread {
   const rawMessages = Array.isArray(row.messages) ? row.messages : [];
   const messages: SupportMessage[] = rawMessages
     .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-    .map((m, idx) => ({
-      id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
-      sender: m.sender === 'admin' ? 'admin' : 'user',
-      text: typeof m.text === 'string' ? m.text : '',
-      createdAt:
-        typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
-    }));
+    .map((m, idx) => {
+      const rawImg = typeof m.imageUrl === 'string' ? m.imageUrl.trim() : '';
+      const safeImageUrl =
+        rawImg.startsWith('data:image/') || rawImg.startsWith('https://')
+          ? rawImg
+          : undefined;
+      return {
+        id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
+        sender: m.sender === 'admin' ? 'admin' : 'user',
+        text: typeof m.text === 'string' ? m.text : '',
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        ...(typeof m.imageName === 'string' && m.imageName.trim()
+          ? { imageName: m.imageName.trim() }
+          : {}),
+        createdAt:
+          typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
+      };
+    });
 
   const lastMessage = messages[messages.length - 1];
   const awaitingAdminReply =
@@ -1722,10 +1771,15 @@ export async function sendUserSupportMessage(
   userId: string,
   userName: string,
   userEmail: string,
-  text: string
+  text: string,
+  attachment?: { imageUrl: string; imageName?: string }
 ): Promise<void> {
   const trimmed = text.trim();
-  if (!trimmed) return;
+  const safeImageUrl =
+    attachment?.imageUrl && attachment.imageUrl.startsWith('data:image/')
+      ? attachment.imageUrl
+      : undefined;
+  if (!trimmed && !safeImageUrl) return;
 
   const { data: existingRow, error: fetchErr } = await supabase
     .from('support_threads')
@@ -1742,6 +1796,10 @@ export async function sendUserSupportMessage(
     id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     sender: 'user',
     text: trimmed,
+    ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    ...(safeImageUrl && attachment?.imageName
+      ? { imageName: attachment.imageName.trim() }
+      : {}),
     createdAt: now,
   };
 
@@ -1784,10 +1842,15 @@ export async function sendUserSupportMessage(
 
 export async function sendAdminSupportReply(
   userId: string,
-  text: string
+  text: string,
+  attachment?: { imageUrl: string; imageName?: string }
 ): Promise<void> {
   const trimmed = text.trim();
-  if (!trimmed) return;
+  const safeImageUrl =
+    attachment?.imageUrl && attachment.imageUrl.startsWith('data:image/')
+      ? attachment.imageUrl
+      : undefined;
+  if (!trimmed && !safeImageUrl) return;
 
   const { data: existingRow, error: fetchErr } = await supabase
     .from('support_threads')
@@ -1806,6 +1869,10 @@ export async function sendAdminSupportReply(
     id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     sender: 'admin',
     text: trimmed,
+    ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    ...(safeImageUrl && attachment?.imageName
+      ? { imageName: attachment.imageName.trim() }
+      : {}),
     createdAt: now,
   };
 

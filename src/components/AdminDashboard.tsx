@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -8,11 +8,14 @@ import {
   Clock,
   CreditCard,
   Headphones,
+  ImagePlus,
+  Loader2,
   MessageCircle,
   RefreshCw,
   Send,
   ShieldCheck,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { GpayLogo } from './GpayLogo';
@@ -22,6 +25,7 @@ import {
   checkIsCurrentUserAdmin,
   CommunityLinks,
   CompanyBankDetails,
+  compressSupportImage,
   declineEcoinSubmission,
   declineUpgradeSubmission,
   DEFAULT_COMMUNITY_LINKS,
@@ -71,8 +75,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [submissions, setSubmissions] = useState<EcoinSubmission[]>([]);
   const [upgradeSubmissions, setUpgradeSubmissions] = useState<UpgradeSubmission[]>([]);
   const [supportThreads, setSupportThreads] = useState<SupportThread[]>([]);
+  const [isSupportPageOpen, setIsSupportPageOpen] = useState(false);
   const [selectedThreadUserId, setSelectedThreadUserId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
+  const [replyImageUrl, setReplyImageUrl] = useState<string | null>(null);
+  const [replyImageName, setReplyImageName] = useState<string | null>(null);
+  const [isCompressingReplyImage, setIsCompressingReplyImage] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const replyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const adminChatEndRef = useRef<HTMLDivElement | null>(null);
   const [userSummary, setUserSummary] = useState<{
     totalUsers: number;
     totalBalance: number;
@@ -80,7 +91,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }>({ totalUsers: 0, totalBalance: 0, users: [] });
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'payments' | 'saved' | 'support' | 'bank' | 'groups' | 'users'
+    'payments' | 'saved' | 'bank' | 'groups' | 'users'
   >('payments');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminAccessState, setAdminAccessState] = useState<{
@@ -88,6 +99,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     isAdmin: boolean;
     email: string | null;
   }>({ checked: false, isAdmin: true, email: null });
+
+  const isSupportPageOpenRef = useRef(isSupportPageOpen);
+  const selectedThreadUserIdRef = useRef(selectedThreadUserId);
+  isSupportPageOpenRef.current = isSupportPageOpen;
+  selectedThreadUserIdRef.current = selectedThreadUserId;
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const state = window.history.state as {
+        evermoreView?: string;
+        adminSupportPage?: boolean;
+        adminSupportThreadId?: string | null;
+      } | null;
+      if (state?.evermoreView !== 'admin') return;
+      if (state.adminSupportThreadId) {
+        setIsSupportPageOpen(true);
+        setSelectedThreadUserId(state.adminSupportThreadId);
+      } else if (state.adminSupportPage) {
+        setIsSupportPageOpen(true);
+        setSelectedThreadUserId(null);
+      } else if (isSupportPageOpenRef.current || selectedThreadUserIdRef.current) {
+        setSelectedThreadUserId(null);
+        setIsSupportPageOpen(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     void checkIsCurrentUserAdmin().then((res) => {
@@ -319,14 +358,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const clearReplyAttachment = () => {
+    setReplyImageUrl(null);
+    setReplyImageName(null);
+    if (replyFileInputRef.current) {
+      replyFileInputRef.current.value = '';
+    }
+  };
+
+  const openSupportPage = () => {
+    setIsSupportPageOpen(true);
+    setSelectedThreadUserId(null);
+    setReplyText('');
+    clearReplyAttachment();
+    try {
+      window.history.pushState(
+        { evermoreView: 'admin', adminSupportPage: true, adminSupportThreadId: null },
+        ''
+      );
+    } catch {
+      // ignore history errors
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeSupportPage = () => {
+    if (window.history.state?.adminSupportPage && !window.history.state?.adminSupportThreadId) {
+      window.history.back();
+    } else {
+      setSelectedThreadUserId(null);
+      setIsSupportPageOpen(false);
+      setReplyText('');
+      clearReplyAttachment();
+    }
+  };
+
+  const openSupportThread = (userId: string) => {
+    setIsSupportPageOpen(true);
+    setSelectedThreadUserId(userId);
+    setReplyText('');
+    clearReplyAttachment();
+    try {
+      window.history.pushState(
+        { evermoreView: 'admin', adminSupportPage: true, adminSupportThreadId: userId },
+        ''
+      );
+    } catch {
+      // ignore history errors
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeSupportThread = () => {
+    if (window.history.state?.adminSupportThreadId) {
+      window.history.back();
+    } else {
+      setSelectedThreadUserId(null);
+      setReplyText('');
+      clearReplyAttachment();
+    }
+  };
+
+  const handleReplyImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showNotice('Please select a picture or screenshot (JPG, PNG, WEBP).');
+      e.target.value = '';
+      return;
+    }
+    setIsCompressingReplyImage(true);
+    try {
+      const compressed = await compressSupportImage(file);
+      if (!compressed) {
+        showNotice('Image is too large or could not be processed. Try a smaller screenshot.');
+        clearReplyAttachment();
+        return;
+      }
+      setReplyImageUrl(compressed);
+      setReplyImageName(file.name);
+    } finally {
+      setIsCompressingReplyImage(false);
+    }
+  };
+
   const handleSendSupportReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedThreadUserId || !replyText.trim()) return;
+    const trimmed = replyText.trim();
+    if (!selectedThreadUserId || (!trimmed && !replyImageUrl)) return;
     setBusyId(`reply-${selectedThreadUserId}`);
     try {
-      await sendAdminSupportReply(selectedThreadUserId, replyText);
+      await sendAdminSupportReply(
+        selectedThreadUserId,
+        trimmed,
+        replyImageUrl
+          ? { imageUrl: replyImageUrl, imageName: replyImageName || 'screenshot.jpg' }
+          : undefined
+      );
       setReplyText('');
-      showNotice('Reply sent to user.');
+      clearReplyAttachment();
+      showNotice(replyImageUrl ? 'Screenshot reply sent to user.' : 'Reply sent to user.');
     } catch {
       showNotice('Failed to send reply. Check Supabase RLS policies and admin role.');
     } finally {
@@ -350,6 +481,293 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const awaitingSupportCount = supportThreads.filter((t) => t.awaitingAdminReply).length;
   const selectedThread =
     supportThreads.find((t) => t.userId === selectedThreadUserId) || null;
+
+  useEffect(() => {
+    if (isSupportPageOpen && selectedThread) {
+      adminChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [isSupportPageOpen, selectedThread?.userId, selectedThread?.messages.length]);
+
+  // Dedicated full-screen Support Chat Page (opens as a new page from Admin Dashboard)
+  if (isSupportPageOpen) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white transition-colors duration-200">
+        {statusBanner && (
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92%] rounded-xl bg-[#7c3aed] text-white px-4 py-2.5 shadow-lg flex items-center gap-2 text-xs font-semibold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{statusBanner}</span>
+          </div>
+        )}
+
+        {/* Dedicated Support Page Header */}
+        <header className="sticky top-0 z-30 bg-white dark:bg-[#150829] border-b border-purple-100 dark:border-[#2d1650]">
+          <div className="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={selectedThread ? closeSupportThread : closeSupportPage}
+                aria-label={selectedThread ? 'Back to support inbox' : 'Back to admin dashboard'}
+                className="w-9 h-9 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center hover:bg-[#e9d5ff] cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                  {selectedThread ? selectedThread.userName : 'Support Chat Center'}
+                </h1>
+                <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd] truncate">
+                  {selectedThread
+                    ? selectedThread.userEmail ||
+                      (selectedThread.awaitingAdminReply
+                        ? 'Waiting for your reply'
+                        : 'Replied — user can send next message')
+                    : `${supportThreads.length} conversation${supportThreads.length === 1 ? '' : 's'} · ${awaitingSupportCount} awaiting reply`}
+                </p>
+              </div>
+            </div>
+
+            {selectedThread ? (
+              <span
+                className={`text-[10.5px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
+                  selectedThread.awaitingAdminReply
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                    : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                }`}
+              >
+                {selectedThread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={closeSupportPage}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                <span>Admin Home</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {!selectedThread ? (
+          <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-5 space-y-3">
+            {supportThreads.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] py-16 px-5 text-center space-y-2">
+                <div className="w-11 h-11 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mx-auto">
+                  <Headphones className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-bold text-[#1e1b4b] dark:text-white">
+                  No Support Messages Yet
+                </p>
+                <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
+                  User support conversations and screenshots will appear here in real time.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {supportThreads.map((thread) => {
+                  const lastMsg = thread.messages[thread.messages.length - 1];
+                  const lastPreview = lastMsg
+                    ? `${lastMsg.sender === 'admin' ? 'You: ' : ''}${
+                        lastMsg.imageUrl ? '📷 ' : ''
+                      }${lastMsg.text || (lastMsg.imageUrl ? 'Sent a screenshot' : '')}`
+                    : 'No messages yet';
+                  return (
+                    <button
+                      key={thread.userId}
+                      type="button"
+                      onClick={() => openSupportThread(thread.userId)}
+                      className="w-full text-left p-4 rounded-2xl bg-white dark:bg-[#17092e] border border-purple-200/80 dark:border-[#331860] hover:border-[#7c3aed] transition-colors flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-[#7c3aed] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+                          {thread.userName.trim().slice(0, 2).toUpperCase() || 'EM'}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
+                            {thread.userName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd] truncate mt-0.5">
+                            {lastPreview}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                          thread.awaitingAdminReply
+                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                            : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                        }`}
+                      >
+                        {thread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </main>
+        ) : (
+          <div className="flex-1 flex flex-col max-w-2xl w-full mx-auto">
+            {/* Full-Page Scrollable Chat Messages */}
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+              {selectedThread.messages.map((msg) => {
+                const isAdmin = msg.sender === 'admin';
+                const timeLabel = new Date(msg.createdAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isAdmin ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed space-y-2 ${
+                        isAdmin
+                          ? 'bg-[#7c3aed] text-white rounded-br-sm'
+                          : 'bg-white dark:bg-[#220e42] border border-purple-100 dark:border-[#331860] text-[#1e1b4b] dark:text-white rounded-bl-sm'
+                      }`}
+                    >
+                      {msg.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImageUrl(msg.imageUrl!)}
+                          className="block rounded-xl overflow-hidden border border-black/10 dark:border-white/15 cursor-pointer bg-black/5"
+                        >
+                          <img
+                            src={msg.imageUrl}
+                            alt={msg.imageName || 'Support screenshot'}
+                            className="max-h-60 w-full object-contain rounded-xl"
+                          />
+                        </button>
+                      )}
+                      {msg.text && (
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
+                      {isAdmin ? 'EverMore Support' : selectedThread.userName} · {timeLabel}
+                    </span>
+                  </div>
+                );
+              })}
+              <div ref={adminChatEndRef} />
+            </div>
+
+            {/* Sticky Bottom Admin Reply Composer with Screenshot Attachment */}
+            <div className="sticky bottom-0 z-20 bg-white dark:bg-[#150829] border-t border-purple-100 dark:border-[#2d1650] px-4 py-3 space-y-2.5">
+              <input
+                ref={replyFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleReplyImageChange}
+                className="hidden"
+              />
+
+              {replyImageUrl && (
+                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860]">
+                  <img
+                    src={replyImageUrl}
+                    alt="Screenshot preview before sending"
+                    className="w-14 h-14 rounded-lg object-cover border border-purple-200 dark:border-[#331860] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
+                      {replyImageName || 'Screenshot ready'}
+                    </p>
+                    <p className="text-[10px] text-slate-500 dark:text-[#c4b5fd]">
+                      Screenshot attached — tap Send to deliver to user
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearReplyAttachment}
+                    aria-label="Remove attached screenshot"
+                    className="w-7 h-7 rounded-full bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleSendSupportReply} className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    busyId === `reply-${selectedThread.userId}` || isCompressingReplyImage
+                  }
+                  onClick={() => replyFileInputRef.current?.click()}
+                  aria-label="Attach screenshot to send to user"
+                  title="Send screenshot to user"
+                  className="w-10 h-10 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#e9d5ff] disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  {isCompressingReplyImage ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={
+                    replyImageUrl
+                      ? 'Add an optional caption...'
+                      : `Reply to ${selectedThread.userName}...`
+                  }
+                  className="flex-1 px-3.5 py-2.5 rounded-full bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed]"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    busyId === `reply-${selectedThread.userId}` ||
+                    isCompressingReplyImage ||
+                    (!replyText.trim() && !replyImageUrl)
+                  }
+                  className="px-4 py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  {busyId === `reply-${selectedThread.userId}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>Send</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Full-Size Screenshot Lightbox */}
+        {lightboxImageUrl && (
+          <div
+            onClick={() => setLightboxImageUrl(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-lg w-full bg-[#150829] rounded-2xl p-2.5 border border-purple-500/30 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setLightboxImageUrl(null)}
+                aria-label="Close image preview"
+                className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white text-[#1e1b4b] shadow-lg flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <img
+                src={lightboxImageUrl}
+                alt="Full size support screenshot"
+                className="w-full max-h-[80vh] object-contain rounded-xl"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f6f3ff] dark:bg-[#0f051d] text-[#1e1b4b] dark:text-white pb-16 transition-colors duration-200">
@@ -464,12 +882,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('support')}
-            className={`py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'support'
-                ? 'bg-white dark:bg-[#7c3aed] text-[#7c3aed] dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b]'
-            }`}
+            onClick={openSupportPage}
+            className="py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap text-slate-600 dark:text-[#c4b5fd] hover:text-[#1e1b4b] dark:hover:text-white"
           >
             Support ({awaitingSupportCount})
           </button>
@@ -806,162 +1220,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </section>
           </div>
-        )}
-
-        {/* TAB 2: Support Chat Inbox & Replies */}
-        {activeTab === 'support' && (
-          <section className="rounded-2xl bg-white dark:bg-[#17092e] border border-purple-100 dark:border-[#31175c] p-4 sm:p-5 space-y-3.5">
-            {!selectedThread ? (
-              <>
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white flex items-center gap-2">
-                    <Headphones className="w-4 h-4 text-[#7c3aed]" />
-                    <span>Support Messages</span>
-                  </h2>
-                  <span className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                    {awaitingSupportCount} awaiting reply
-                  </span>
-                </div>
-
-                {supportThreads.length === 0 ? (
-                  <div className="py-10 text-center text-xs text-slate-500 dark:text-[#c4b5fd]">
-                    No user support messages yet.
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {supportThreads.map((thread) => {
-                      const lastMsg = thread.messages[thread.messages.length - 1];
-                      return (
-                        <button
-                          key={thread.userId}
-                          type="button"
-                          onClick={() => {
-                            setSelectedThreadUserId(thread.userId);
-                            setReplyText('');
-                          }}
-                          className="w-full text-left p-3.5 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] hover:border-[#7c3aed] transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
-                              {thread.userName}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd] truncate mt-0.5">
-                              {lastMsg
-                                ? `${lastMsg.sender === 'admin' ? 'You: ' : ''}${lastMsg.text}`
-                                : 'No messages yet'}
-                            </p>
-                          </div>
-                          <span
-                            className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                              thread.awaitingAdminReply
-                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                                : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                            }`}
-                          >
-                            {thread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-purple-100 dark:border-[#2a134f]">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedThreadUserId(null);
-                        setReplyText('');
-                      }}
-                      className="w-8 h-8 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center hover:bg-[#e9d5ff] cursor-pointer shrink-0"
-                      aria-label="Back to support inbox"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-[#1e1b4b] dark:text-white truncate">
-                        {selectedThread.userName}
-                      </p>
-                      <p className="text-[10.5px] text-slate-500 dark:text-[#b794f4]">
-                        {selectedThread.awaitingAdminReply
-                          ? 'Waiting for your reply'
-                          : 'Replied — user can send next message'}
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                      selectedThread.awaitingAdminReply
-                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                        : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                    }`}
-                  >
-                    {selectedThread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
-                  </span>
-                </div>
-
-                {/* Chat Messages */}
-                <div className="h-72 overflow-y-auto space-y-2.5 pr-1">
-                  {selectedThread.messages.map((msg) => {
-                    const isAdmin = msg.sender === 'admin';
-                    const timeLabel = new Date(msg.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex flex-col ${
-                          isAdmin ? 'items-end' : 'items-start'
-                        }`}
-                      >
-                        <div
-                          className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed ${
-                            isAdmin
-                              ? 'bg-[#7c3aed] text-white rounded-br-sm'
-                              : 'bg-[#f3e8ff] dark:bg-[#220e42] text-[#1e1b4b] dark:text-white rounded-bl-sm'
-                          }`}
-                        >
-                          <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                        </div>
-                        <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                          {isAdmin ? 'EverMore Support' : selectedThread.userName} · {timeLabel}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Admin Reply Form */}
-                <form
-                  onSubmit={handleSendSupportReply}
-                  className="pt-2 border-t border-purple-100 dark:border-[#2a134f] flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder={`Reply to ${selectedThread.userName}...`}
-                    required
-                    className="flex-1 px-3.5 py-2.5 rounded-full bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={
-                      busyId === `reply-${selectedThread.userId}` || !replyText.trim()
-                    }
-                    className="px-4 py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Send</span>
-                  </button>
-                </form>
-              </div>
-            )}
-          </section>
         )}
 
         {/* TAB 3: Set Company Bank Account Details & Ecoin Prices */}

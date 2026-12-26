@@ -59,6 +59,9 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       if (viewRef.current === 'admin') {
+        if (window.history.state?.evermoreView === 'admin') {
+          return;
+        }
         setView(currentUserRef.current ? 'dashboard' : 'landing');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (viewRef.current === 'login' || viewRef.current === 'register') {

@@ -27,6 +27,7 @@ import {
   Headphones,
   History,
   Home,
+  ImagePlus,
   KeyRound,
   Loader2,
   Lock,
@@ -57,6 +58,7 @@ import {
   CommunityLinks,
   CompanyBankDetails,
   compressReceiptFile,
+  compressSupportImage,
   DEFAULT_COMMUNITY_LINKS,
   DEFAULT_COMPANY_BANK,
   DEFAULT_ECOIN_PRICES,
@@ -546,9 +548,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [serviceAmount, setServiceAmount] = useState('');
   const [serviceStatus, setServiceStatus] = useState<string | null>(null);
   const [supportMessage, setSupportMessage] = useState('');
+  const [supportImageUrl, setSupportImageUrl] = useState<string | null>(null);
+  const [supportImageName, setSupportImageName] = useState<string | null>(null);
+  const [isCompressingSupportImage, setIsCompressingSupportImage] = useState(false);
+  const [supportLightboxUrl, setSupportLightboxUrl] = useState<string | null>(null);
   const [supportThread, setSupportThread] = useState<SupportThread | null>(null);
   const [isSendingSupport, setIsSendingSupport] = useState(false);
   const supportChatEndRef = useRef<HTMLDivElement | null>(null);
+  const supportFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Track browser online / offline status
   useEffect(() => {
@@ -1827,19 +1834,66 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     supportThread?.awaitingAdminReply || lastSupportMsg?.sender === 'user'
   );
 
+  const clearSupportAttachment = () => {
+    setSupportImageUrl(null);
+    setSupportImageName(null);
+    if (supportFileInputRef.current) {
+      supportFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSupportImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (isAwaitingSupportReply) {
+      showToast('Please wait for EverMore Support to reply before uploading another picture.');
+      e.target.value = '';
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      showToast('Please select a screenshot or picture (JPG, PNG, WEBP).');
+      e.target.value = '';
+      return;
+    }
+    setIsCompressingSupportImage(true);
+    try {
+      const compressed = await compressSupportImage(file);
+      if (!compressed) {
+        showToast('Picture is too large or could not be processed. Try a smaller screenshot.');
+        clearSupportAttachment();
+        return;
+      }
+      setSupportImageUrl(compressed);
+      setSupportImageName(file.name);
+    } finally {
+      setIsCompressingSupportImage(false);
+    }
+  };
+
   const handleSendSupportMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = supportMessage.trim();
-    if (!trimmed || isSendingSupport) return;
+    if ((!trimmed && !supportImageUrl) || isSendingSupport || isCompressingSupportImage) return;
     if (isAwaitingSupportReply) {
-      showToast('Please wait for EverMore Support to reply before sending another message.');
+      showToast(
+        'Please wait for EverMore Support to reply before sending another message or picture.'
+      );
       return;
     }
 
     setIsSendingSupport(true);
     try {
-      await sendUserSupportMessage(user.uid, user.name, user.email, trimmed);
+      await sendUserSupportMessage(
+        user.uid,
+        user.name,
+        user.email,
+        trimmed,
+        supportImageUrl
+          ? { imageUrl: supportImageUrl, imageName: supportImageName || 'screenshot.jpg' }
+          : undefined
+      );
       setSupportMessage('');
+      clearSupportAttachment();
     } catch (err) {
       if (err instanceof Error && err.message === 'AWAITING_SUPPORT_REPLY') {
         showToast('Please wait for EverMore Support to reply first.');
@@ -4654,13 +4708,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     }`}
                   >
                     <div
-                      className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed ${
+                      className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed space-y-2 ${
                         isUser
                           ? 'bg-[#7c3aed] text-white rounded-br-sm'
                           : 'bg-[#f3e8ff] dark:bg-[#220e42] text-[#1e1b4b] dark:text-white rounded-bl-sm'
                       }`}
                     >
-                      <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      {msg.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setSupportLightboxUrl(msg.imageUrl!)}
+                          className="block rounded-xl overflow-hidden border border-black/10 dark:border-white/15 cursor-pointer bg-black/5"
+                        >
+                          <img
+                            src={msg.imageUrl}
+                            alt={msg.imageName || 'Support screenshot'}
+                            className="max-h-56 w-full object-contain rounded-xl"
+                          />
+                        </button>
+                      )}
+                      {msg.text && (
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      )}
                     </div>
                     <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
                       {isUser ? 'You' : 'EverMore Support'} · {timeLabel}
@@ -4671,18 +4740,68 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div ref={supportChatEndRef} />
             </div>
 
-            {/* Turn-Taking Lock Banner + Chat Composer */}
+            {/* Turn-Taking Lock Banner + Single-Picture Preview + Chat Composer */}
             <div className="p-3 bg-white dark:bg-[#17092e] border-t border-purple-100 dark:border-[#2a134f] space-y-2">
               {isAwaitingSupportReply && (
                 <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Waiting for a response from EverMore Support before you can send another message.
+                    Waiting for a response from EverMore Support before you can send another message or screenshot.
                   </span>
                 </div>
               )}
 
+              <input
+                ref={supportFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleSupportImageChange}
+                className="hidden"
+              />
+
+              {supportImageUrl && !isAwaitingSupportReply && (
+                <div className="flex items-center gap-2.5 p-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860]">
+                  <img
+                    src={supportImageUrl}
+                    alt="Screenshot preview before sending"
+                    className="w-12 h-12 rounded-lg object-cover border border-purple-200 dark:border-[#331860] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
+                      {supportImageName || 'Screenshot attached'}
+                    </p>
+                    <p className="text-[10px] text-slate-500 dark:text-[#c4b5fd]">
+                      1 picture attached · Ready to send
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearSupportAttachment}
+                    aria-label="Remove attached picture"
+                    className="w-7 h-7 rounded-full bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <form onSubmit={handleSendSupportMessage} className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    isAwaitingSupportReply || isSendingSupport || isCompressingSupportImage
+                  }
+                  onClick={() => supportFileInputRef.current?.click()}
+                  aria-label="Upload screenshot or picture"
+                  title="Attach 1 screenshot or picture"
+                  className="w-10 h-10 rounded-full bg-[#f3e8ff] dark:bg-[#220e42] text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#e9d5ff] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  {isCompressingSupportImage ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4" />
+                  )}
+                </button>
                 <input
                   type="text"
                   value={supportMessage}
@@ -4691,6 +4810,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   placeholder={
                     isAwaitingSupportReply
                       ? 'Waiting for support reply...'
+                      : supportImageUrl
+                      ? 'Add a message with your picture (optional)...'
                       : 'Type your message to EverMore Support...'
                   }
                   className="flex-1 px-3.5 py-2.5 rounded-full bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs focus:outline-none focus:border-[#7c3aed] disabled:opacity-60 disabled:cursor-not-allowed"
@@ -4700,7 +4821,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   disabled={
                     isAwaitingSupportReply ||
                     isSendingSupport ||
-                    !supportMessage.trim()
+                    isCompressingSupportImage ||
+                    (!supportMessage.trim() && !supportImageUrl)
                   }
                   aria-label="Send support message"
                   className="w-10 h-10 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
@@ -4713,6 +4835,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </button>
               </form>
             </div>
+
+            {supportLightboxUrl && (
+              <div
+                onClick={() => setSupportLightboxUrl(null)}
+                className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative max-w-lg w-full bg-[#150829] rounded-2xl p-2.5 border border-purple-500/30 shadow-2xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSupportLightboxUrl(null)}
+                    aria-label="Close image preview"
+                    className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white text-[#1e1b4b] shadow-lg flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                  <img
+                    src={supportLightboxUrl}
+                    alt="Full size support screenshot"
+                    className="w-full max-h-[80vh] object-contain rounded-xl"
+                  />
+                </div>
+              </div>
+            )}
           </section>
         )}
 
