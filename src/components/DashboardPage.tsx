@@ -953,11 +953,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       return;
     }
     if (alreadyClaimedToday) {
-      showToast("You've already claimed today's ₦67,000 bonus. Come back tomorrow!");
+      showToast("You've already claimed today's ₦450 bonus. Come back tomorrow!");
       return;
     }
 
-    const reward = 67000;
+    const reward = 450;
     const prevState = {
       balance,
       checkInCount,
@@ -999,7 +999,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       });
       setBalanceDelta(reward);
       setTimeout(() => setBalanceDelta(null), 2200);
-      showToast('+₦67,000 daily bonus saved to your EverMore balance!');
+      showToast('+₦450 daily bonus saved to your EverMore balance!');
     } catch (err) {
       setBalance(prevState.balance);
       setCheckInCount(prevState.checkInCount);
@@ -2545,7 +2545,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               ? 'Saving...'
                               : alreadyClaimedToday
                               ? 'Claimed Today'
-                              : 'Claim +₦67,000'}
+                              : 'Claim +₦450'}
                           </span>
                         </motion.button>
                       )}
@@ -2812,7 +2812,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {transactions.length === 0 ? (
                       <div className="py-4 text-center space-y-2">
                         <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
-                          No transactions yet. Claim your daily ₦67,000 bonus or refer a friend to get started.
+                          No transactions yet. Claim your daily ₦450 bonus or refer a friend to get started.
                         </p>
                         {!alreadyClaimedToday && !requiresUpgradeToEarn && (
                           <button
@@ -3783,13 +3783,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {
                   tier: 'Silver' as const,
                   title: 'Silver Tier',
-                  perk: 'Removes ₦600,800 Starter earning cap, unlocks Watch to Earn & higher daily limits',
+                  perk: 'Boosts mining earnings to +₦3,000/block (25 blocks/day — up to ₦75,000/day), removes ₦600,800 cap & unlocks Watch to Earn',
                   fee: 25000,
                 },
                 {
                   tier: 'Gold VIP' as const,
                   title: 'Gold VIP Tier',
-                  perk: 'Unlocks AI Training (+₦8,500), Watch to Earn, unlimited earning past ₦600,800 & priority Ecoin payouts',
+                  perk: 'Boosts mining earnings to +₦5,000/block (40 blocks/day — up to ₦200,000/day), unlocks AI Training (+₦8,500), Watch to Earn & priority Ecoin payouts',
                   fee: 50000,
                 },
               ].map((plan) => {
@@ -4478,16 +4478,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </div>
 
                     {/* Full-Width Solid Teal Upgrade CTA */}
-                    <motion.button
-                      type="button"
-                      whileHover={{ scale: 1.01 }}
-                      whileTap={{ scale: 0.98 }}
-                      onClick={() => navigateTo('upgrade')}
-                      className="w-full min-h-[50px] py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#0e8c85] to-[#0a6d68] hover:from-[#0c7e78] hover:to-[#085f5a] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(12,114,109,0.28)] cursor-pointer transition-all"
-                    >
-                      <Crown className="w-4 h-4 fill-current shrink-0" />
-                      <span>Upgrade to mine more</span>
-                    </motion.button>
+                    <div className="space-y-2">
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.01 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => navigateTo('upgrade')}
+                        className="w-full min-h-[50px] py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#0e8c85] to-[#0a6d68] hover:from-[#0c7e78] hover:to-[#085f5a] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(12,114,109,0.28)] cursor-pointer transition-all"
+                      >
+                        <Crown className="w-4 h-4 fill-current shrink-0" />
+                        <span>
+                          {accountTier === 'Gold VIP'
+                            ? 'Gold VIP Max Mining Active'
+                            : 'Upgrade to mine more'}
+                        </span>
+                      </motion.button>
+                      <p className="text-[11px] text-center text-slate-500 dark:text-[#c4b5fd]">
+                        {accountTier === 'Gold VIP'
+                          ? 'Gold VIP active · Earning maximum ₦5,000/block (40 blocks/day)'
+                          : accountTier === 'Silver'
+                          ? 'Silver active (₦3,000/block) · Upgrade to Gold VIP for ₦5,000/block & 40 blocks/day'
+                          : 'Starter (₦1,500/block) · Silver earns ₦3,000/block · Gold VIP earns ₦5,000/block'}
+                      </p>
+                    </div>
                   </div>
 
                   {/* Two Side-by-Side Stat Cards */}
@@ -5175,7 +5188,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Account Secured &amp; Active
               </p>
               <p className="text-xs text-slate-600 dark:text-purple-100/80 mt-1">
-                Welcome to EverMore, {user.name}! Claim your daily +₦67,000
+                Welcome to EverMore, {user.name}! Claim your daily +₦450
                 check-in bonus and purchase your Ecoin code whenever you are
                 ready to withdraw.
               </p>
