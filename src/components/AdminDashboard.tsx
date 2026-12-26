@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Trash2,
   Users,
   X,
   XCircle,
@@ -31,6 +32,8 @@ import {
   DEFAULT_COMMUNITY_LINKS,
   DEFAULT_COMPANY_BANK,
   DEFAULT_ECOIN_PRICES,
+  deleteSupportMessage,
+  deleteSupportThread,
   EcoinPrices,
   EcoinSubmission,
   getCommunityLinks,
@@ -82,6 +85,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [replyImageName, setReplyImageName] = useState<string | null>(null);
   const [isCompressingReplyImage, setIsCompressingReplyImage] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const [confirmDeleteThread, setConfirmDeleteThread] = useState<SupportThread | null>(null);
   const replyFileInputRef = useRef<HTMLInputElement | null>(null);
   const adminChatEndRef = useRef<HTMLDivElement | null>(null);
   const [userSummary, setUserSummary] = useState<{
@@ -465,6 +469,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleConfirmDeleteThread = async () => {
+    if (!confirmDeleteThread) return;
+    const target = confirmDeleteThread;
+    setBusyId(`delete-thread-${target.userId}`);
+    try {
+      await deleteSupportThread(target.userId);
+      setSupportThreads((prev) => prev.filter((t) => t.userId !== target.userId));
+      if (selectedThreadUserIdRef.current === target.userId) {
+        closeSupportThread();
+      }
+      setConfirmDeleteThread(null);
+      showNotice(`Conversation with ${target.userName} deleted.`);
+    } catch {
+      showNotice('Failed to delete conversation. Check Supabase RLS policies and admin role.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteSingleMessage = async (userId: string, messageId: string) => {
+    setBusyId(`del-msg-${messageId}`);
+    try {
+      const threadEmptied = await deleteSupportMessage(userId, messageId);
+      if (threadEmptied) {
+        setSupportThreads((prev) => prev.filter((t) => t.userId !== userId));
+        if (selectedThreadUserIdRef.current === userId) {
+          closeSupportThread();
+        }
+        showNotice('Message deleted and empty conversation removed.');
+      } else {
+        setSupportThreads((prev) =>
+          prev.map((t) => {
+            if (t.userId !== userId) return t;
+            const remaining = t.messages.filter((m) => m.id !== messageId);
+            const lastMsg = remaining[remaining.length - 1];
+            return {
+              ...t,
+              messages: remaining,
+              awaitingAdminReply: lastMsg ? lastMsg.sender === 'user' : false,
+            };
+          })
+        );
+        showNotice('Message deleted.');
+      }
+    } catch {
+      showNotice('Failed to delete message. Check Supabase RLS policies and admin role.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const pendingEcoinSubmissions = submissions.filter((s) => s.status === 'pending');
   const pendingUpgradeSubmissions = upgradeSubmissions.filter(
     (u) => u.status === 'pending'
@@ -527,15 +582,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             {selectedThread ? (
-              <span
-                className={`text-[10.5px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
-                  selectedThread.awaitingAdminReply
-                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                    : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                }`}
-              >
-                {selectedThread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`text-[10.5px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
+                    selectedThread.awaitingAdminReply
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                      : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                  }`}
+                >
+                  {selectedThread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteThread(selectedThread)}
+                  disabled={busyId === `delete-thread-${selectedThread.userId}`}
+                  aria-label="Delete conversation"
+                  title="Delete conversation"
+                  className="w-8 h-8 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/80 disabled:opacity-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -572,13 +639,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       }${lastMsg.text || (lastMsg.imageUrl ? 'Sent a screenshot' : '')}`
                     : 'No messages yet';
                   return (
-                    <button
+                    <div
                       key={thread.userId}
-                      type="button"
-                      onClick={() => openSupportThread(thread.userId)}
-                      className="w-full text-left p-4 rounded-2xl bg-white dark:bg-[#17092e] border border-purple-200/80 dark:border-[#331860] hover:border-[#7c3aed] transition-colors flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+                      className="w-full p-3.5 rounded-2xl bg-white dark:bg-[#17092e] border border-purple-200/80 dark:border-[#331860] hover:border-[#7c3aed] transition-colors flex items-center justify-between gap-2.5 shadow-xs"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => openSupportThread(thread.userId)}
+                        className="flex-1 text-left flex items-center gap-3 min-w-0 cursor-pointer"
+                      >
                         <div className="w-10 h-10 rounded-full bg-[#7c3aed] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
                           {thread.userName.trim().slice(0, 2).toUpperCase() || 'EM'}
                         </div>
@@ -590,17 +659,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {lastPreview}
                           </p>
                         </div>
+                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                            thread.awaitingAdminReply
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                              : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
+                          }`}
+                        >
+                          {thread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteThread(thread)}
+                          disabled={busyId === `delete-thread-${thread.userId}`}
+                          aria-label={`Delete conversation with ${thread.userName}`}
+                          title="Delete conversation"
+                          className="w-8 h-8 rounded-full bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <span
-                        className={`text-[10.5px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                          thread.awaitingAdminReply
-                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                            : 'bg-purple-100 dark:bg-purple-900/50 text-[#7c3aed] dark:text-[#c084fc]'
-                        }`}
-                      >
-                        {thread.awaitingAdminReply ? 'Awaiting Reply' : 'Replied'}
-                      </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -645,9 +726,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                       )}
                     </div>
-                    <span className="text-[10px] text-slate-400 dark:text-[#b794f4] mt-1 px-1">
-                      {isAdmin ? 'EverMore Support' : selectedThread.userName} · {timeLabel}
-                    </span>
+                    <div className="flex items-center gap-1.5 mt-1 px-1">
+                      <span className="text-[10px] text-slate-400 dark:text-[#b794f4]">
+                        {isAdmin ? 'EverMore Support' : selectedThread.userName} · {timeLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSingleMessage(selectedThread.userId, msg.id)}
+                        disabled={busyId === `del-msg-${msg.id}`}
+                        aria-label="Delete message"
+                        title="Delete message"
+                        className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        {busyId === `del-msg-${msg.id}` ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -762,6 +859,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 alt="Full size support screenshot"
                 className="w-full max-h-[80vh] object-contain rounded-xl"
               />
+            </div>
+          </div>
+        )}
+
+        {/* Delete Conversation Confirmation Modal */}
+        {confirmDeleteThread && (
+          <div
+            onClick={() => {
+              if (!busyId) setConfirmDeleteThread(null);
+            }}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-[#17092e] border border-purple-200 dark:border-[#31175c] rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
+                    Delete Conversation?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-[#c4b5fd] mt-1 leading-relaxed">
+                    This will permanently delete all support chat messages and screenshots with{' '}
+                    <span className="font-bold text-[#1e1b4b] dark:text-white">
+                      {confirmDeleteThread.userName}
+                    </span>
+                    .
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={busyId === `delete-thread-${confirmDeleteThread.userId}`}
+                  onClick={() => setConfirmDeleteThread(null)}
+                  className="py-2.5 rounded-full border border-purple-200 dark:border-[#331860] text-[#7c3aed] dark:text-[#c084fc] font-bold text-xs cursor-pointer hover:bg-purple-50 dark:hover:bg-[#220e42] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === `delete-thread-${confirmDeleteThread.userId}`}
+                  onClick={handleConfirmDeleteThread}
+                  className="py-2.5 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {busyId === `delete-thread-${confirmDeleteThread.userId}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Delete Chat</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

@@ -489,6 +489,12 @@ create policy "Admins can update any support thread"
   using (public.is_evermore_admin())
   with check (public.is_evermore_admin());
 
+drop policy if exists "Admins can delete support threads" on public.support_threads;
+create policy "Admins can delete support threads"
+  on public.support_threads for delete
+  to authenticated
+  using (public.is_evermore_admin());
+
 -- ============================================================================
 -- ENABLE REALTIME FOR LIVE SYNC
 -- ============================================================================

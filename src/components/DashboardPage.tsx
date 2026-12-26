@@ -554,8 +554,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [supportLightboxUrl, setSupportLightboxUrl] = useState<string | null>(null);
   const [supportThread, setSupportThread] = useState<SupportThread | null>(null);
   const [isSendingSupport, setIsSendingSupport] = useState(false);
+  const supportLastReadStorageKey = `evermore_support_last_read_${user.uid}`;
+  const [lastSeenSupportAdminAt, setLastSeenSupportAdminAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`evermore_support_last_read_${user.uid}`) || '';
+    } catch {
+      return '';
+    }
+  });
   const supportChatEndRef = useRef<HTMLDivElement | null>(null);
   const supportFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    try {
+      setLastSeenSupportAdminAt(localStorage.getItem(supportLastReadStorageKey) || '');
+    } catch {
+      setLastSeenSupportAdminAt('');
+    }
+  }, [supportLastReadStorageKey]);
 
   // Track browser online / offline status
   useEffect(() => {
@@ -1833,6 +1849,39 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const isAwaitingSupportReply = Boolean(
     supportThread?.awaitingAdminReply || lastSupportMsg?.sender === 'user'
   );
+  const adminSupportMessages = supportMessages.filter((msg) => msg.sender === 'admin');
+  const latestAdminSupportMessageAt =
+    adminSupportMessages.length > 0
+      ? adminSupportMessages[adminSupportMessages.length - 1].createdAt
+      : '';
+  const unreadAdminSupportCount = (() => {
+    if (subPage === 'support' || subPage === 'help') return 0;
+    if (adminSupportMessages.length === 0) return 0;
+    const lastSeenMs = lastSeenSupportAdminAt ? new Date(lastSeenSupportAdminAt).getTime() : 0;
+    return adminSupportMessages.filter((msg) => {
+      const msgMs = new Date(msg.createdAt).getTime();
+      return Number.isFinite(msgMs) && msgMs > lastSeenMs;
+    }).length;
+  })();
+
+  useEffect(() => {
+    if (
+      (subPage === 'support' || subPage === 'help') &&
+      latestAdminSupportMessageAt &&
+      latestAdminSupportMessageAt !== lastSeenSupportAdminAt
+    ) {
+      const latestMs = new Date(latestAdminSupportMessageAt).getTime();
+      const seenMs = lastSeenSupportAdminAt ? new Date(lastSeenSupportAdminAt).getTime() : 0;
+      if (Number.isFinite(latestMs) && latestMs > seenMs) {
+        setLastSeenSupportAdminAt(latestAdminSupportMessageAt);
+        try {
+          localStorage.setItem(supportLastReadStorageKey, latestAdminSupportMessageAt);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    }
+  }, [subPage, latestAdminSupportMessageAt, lastSeenSupportAdminAt, supportLastReadStorageKey]);
 
   const clearSupportAttachment = () => {
     setSupportImageUrl(null);
@@ -2149,11 +2198,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               type="button"
               whileTap={{ scale: 0.94 }}
               onClick={() => navigateTo('help')}
-              className="min-h-[40px] px-2.5 rounded-xl flex items-center gap-1.5 text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#f3e8ff]/70 dark:hover:bg-[#220e42] transition-colors cursor-pointer"
-              aria-label="Help and Support"
+              className="relative min-h-[40px] px-2.5 rounded-xl flex items-center gap-1.5 text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#f3e8ff]/70 dark:hover:bg-[#220e42] transition-colors cursor-pointer"
+              aria-label={
+                unreadAdminSupportCount > 0
+                  ? `Help and Support (${unreadAdminSupportCount} unread)`
+                  : 'Help and Support'
+              }
             >
               <Headphones className="w-4 h-4 stroke-[2.2]" />
               <span className="text-xs font-bold whitespace-nowrap">Help</span>
+              {unreadAdminSupportCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center shadow-sm">
+                  {unreadAdminSupportCount > 9 ? '9+' : unreadAdminSupportCount}
+                </span>
+              )}
             </motion.button>
 
             <motion.button
@@ -2554,6 +2612,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         { label: 'Refer', icon: UserPlus, onClick: () => navigateTo('invite') },
                       ].map((svc) => {
                         const IconComp = svc.icon;
+                        const showUnreadSupportBadge =
+                          svc.label === 'Support' && unreadAdminSupportCount > 0;
                         return (
                           <motion.button
                             key={svc.label}
@@ -2563,8 +2623,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             onClick={svc.onClick}
                             className="flex flex-col items-center group cursor-pointer"
                           >
-                            <div className="w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
+                            <div className="relative w-11 h-11 rounded-xl bg-[#f3e8ff] dark:bg-[#261147] group-hover:bg-[#e9d5ff] dark:group-hover:bg-[#32175c] flex items-center justify-center text-[#7c3aed] dark:text-[#c084fc] transition-colors">
                               <IconComp className="w-4 h-4 stroke-[2]" />
+                              {showUnreadSupportBadge && (
+                                <span className="absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center shadow-md ring-2 ring-white dark:ring-[#17092e]">
+                                  {unreadAdminSupportCount > 9 ? '9+' : unreadAdminSupportCount}
+                                </span>
+                              )}
                             </div>
                             <span className="mt-1.5 text-xs font-medium text-[#4c4669] dark:text-[#c4b5fd] whitespace-nowrap">
                               {svc.label}
@@ -2955,6 +3020,65 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     Need Ecoin Code? Buy Here
                   </button>
                 </div>
+
+                {purchasedCodes.length > 0 && (
+                  <div className="mb-2.5 p-3 rounded-xl bg-[#f3e8ff]/80 dark:bg-[#220e42] border border-purple-200 dark:border-[#3b1c6e] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-extrabold text-[#7c3aed] dark:text-[#c084fc] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Your Purchased Ecoin{purchasedCodes.length > 1 ? ' Codes' : ' Code'}
+                        </span>
+                      </p>
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-[#c4b5fd]">
+                        Copy or tap Use
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {purchasedCodes.map((code) => {
+                        const isApplied =
+                          withdrawEcoinCode.trim().toUpperCase() === code.trim().toUpperCase();
+                        return (
+                          <div
+                            key={code}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-[#150829] border border-purple-200/80 dark:border-[#331860]"
+                          >
+                            <span className="font-mono-num text-xs font-extrabold tracking-wider text-[#1e1b4b] dark:text-white truncate">
+                              {code}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(code)}
+                                className="px-2.5 py-1 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] hover:bg-[#e9d5ff] dark:hover:bg-[#32175c] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWithdrawEcoinCode(code.toUpperCase());
+                                  if (withdrawError) setWithdrawError('');
+                                  showToast(`Ecoin code ${code} applied.`);
+                                }}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                  isApplied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white'
+                                }`}
+                              >
+                                {isApplied && <CheckCircle2 className="w-3 h-3" />}
+                                <span>{isApplied ? 'Using' : 'Use'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-[#7c3aed] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -5007,7 +5131,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   }`}
                 >
                   <IconComp className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex-1">{item.label}</span>
+                  {item.page === 'help' && unreadAdminSupportCount > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center">
+                      {unreadAdminSupportCount > 9 ? '9+' : unreadAdminSupportCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -5174,10 +5303,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <button
         type="button"
         onClick={() => navigateTo('help')}
-        aria-label="Open Live Support Page"
+        aria-label={
+          unreadAdminSupportCount > 0
+            ? `Open Live Support Page (${unreadAdminSupportCount} unread)`
+            : 'Open Live Support Page'
+        }
         className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-95 text-white shadow-[0_6px_18px_rgba(124,58,237,0.4)] flex items-center justify-center transition-all cursor-pointer"
       >
         <MessageCircle className="w-5 h-5 stroke-[2.2]" />
+        {unreadAdminSupportCount > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center shadow-md ring-2 ring-white dark:ring-[#0f051d]">
+            {unreadAdminSupportCount > 9 ? '9+' : unreadAdminSupportCount}
+          </span>
+        )}
       </button>
     </div>
   );

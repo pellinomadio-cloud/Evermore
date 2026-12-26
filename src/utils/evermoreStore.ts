@@ -1702,7 +1702,8 @@ export function subscribeUserSupportThread(
       .eq('user_id', userId)
       .maybeSingle();
     if (!active || error) return;
-    onData(data ? mapSupportThreadRow(data as Record<string, unknown>) : null);
+    const mapped = data ? mapSupportThreadRow(data as Record<string, unknown>) : null;
+    onData(mapped && mapped.messages.length > 0 ? mapped : null);
   };
 
   void load();
@@ -1719,8 +1720,13 @@ export function subscribeUserSupportThread(
       },
       (payload) => {
         if (!active) return;
+        if (payload.eventType === 'DELETE') {
+          onData(null);
+          return;
+        }
         if (payload.new && typeof payload.new === 'object' && 'user_id' in payload.new) {
-          onData(mapSupportThreadRow(payload.new as Record<string, unknown>));
+          const mapped = mapSupportThreadRow(payload.new as Record<string, unknown>);
+          onData(mapped.messages.length > 0 ? mapped : null);
         } else {
           void load();
         }
@@ -1745,7 +1751,11 @@ export function subscribeAllSupportThreads(
       .select('*')
       .order('last_message_at', { ascending: false });
     if (!active || error || !data) return;
-    onData(data.map((row) => mapSupportThreadRow(row as Record<string, unknown>)));
+    onData(
+      data
+        .map((row) => mapSupportThreadRow(row as Record<string, unknown>))
+        .filter((thread) => thread.messages.length > 0)
+    );
   };
 
   void load();
@@ -1887,5 +1897,73 @@ export async function sendAdminSupportReply(
 
   if (updateErr) {
     throw formatSupabaseError(updateErr, 'Failed to send support reply.');
+  }
+}
+
+export async function deleteSupportMessage(
+  userId: string,
+  messageId: string
+): Promise<boolean> {
+  const { data: existingRow, error: fetchErr } = await supabase
+    .from('support_threads')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw formatSupabaseError(fetchErr, 'Failed to load support thread.');
+  }
+  if (!existingRow) return true;
+
+  const existing = mapSupportThreadRow(existingRow as Record<string, unknown>);
+  const nextMessages = existing.messages.filter((m) => m.id !== messageId);
+
+  if (nextMessages.length === 0) {
+    await deleteSupportThread(userId);
+    return true;
+  }
+
+  const lastRemaining = nextMessages[nextMessages.length - 1];
+  const { error: updateErr } = await supabase
+    .from('support_threads')
+    .update({
+      messages: nextMessages,
+      awaiting_admin_reply: lastRemaining?.sender === 'user',
+      last_message_at: lastRemaining?.createdAt || new Date().toISOString(),
+    })
+    .eq('user_id', userId);
+
+  if (updateErr) {
+    throw formatSupabaseError(updateErr, 'Failed to delete chat message.');
+  }
+  return false;
+}
+
+export async function deleteSupportThread(userId: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('support_threads')
+    .delete()
+    .eq('user_id', userId)
+    .select('user_id');
+
+  if (!error && Array.isArray(data) && data.length > 0) {
+    return;
+  }
+
+  // Fallback if DELETE RLS policy hasn't been added yet: clear the conversation via admin UPDATE
+  const { error: clearErr } = await supabase
+    .from('support_threads')
+    .update({
+      messages: [],
+      awaiting_admin_reply: false,
+      last_message_at: new Date().toISOString(),
+    })
+    .eq('user_id', userId);
+
+  if (clearErr) {
+    throw formatSupabaseError(
+      error || clearErr,
+      'Failed to delete support conversation.'
+    );
   }
 }
