@@ -433,10 +433,17 @@ begin
 
   v_tx := jsonb_build_object(
     'id', 'tx-' || floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text,
+    'reference', 'EMR-' || right(floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text, 8),
+    'status', 'Successful',
+    'category', 'Bank Withdrawal',
     'title', 'Withdrawal to ' || v_bank,
     'amount', p_amount,
     'type', 'debit',
-    'date', to_char(now(), 'Mon DD, HH24:MI')
+    'date', to_char(now(), 'Mon DD, HH24:MI'),
+    'bankName', v_bank,
+    'accountNumber', trim(coalesce(p_account_number, '')),
+    'accountName', trim(coalesce(p_account_name, '')),
+    'ecoinCode', v_code
   );
 
   if not v_is_unlimited then

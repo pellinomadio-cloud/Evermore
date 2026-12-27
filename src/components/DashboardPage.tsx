@@ -18,6 +18,7 @@ import {
   Cpu,
   CreditCard,
   Crown,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -39,6 +40,7 @@ import {
   MoreHorizontal,
   Pickaxe,
   PlayCircle,
+  Receipt,
   Rocket,
   Send,
   ShieldAlert,
@@ -390,10 +392,15 @@ const TESTIMONY_POPUP_VISIBLE_MS = 9_500;
 function createTransactionEntry(
   title: string,
   amount: number,
-  type: 'credit' | 'debit'
+  type: 'credit' | 'debit',
+  meta?: Partial<Omit<TransactionEntry, 'id' | 'title' | 'amount' | 'type' | 'date'>>
 ): TransactionEntry {
+  const nowMs = Date.now();
+  const rand = Math.floor(100 + Math.random() * 900);
   return {
-    id: `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: `tx-${nowMs}-${rand}`,
+    reference: `EMR-${String(nowMs).slice(-6)}${String(rand).slice(0, 2)}`,
+    status: 'Successful',
     title,
     amount,
     type,
@@ -403,7 +410,30 @@ function createTransactionEntry(
       hour: '2-digit',
       minute: '2-digit',
     }),
+    ...meta,
   };
+}
+
+function getReceiptReference(tx: TransactionEntry): string {
+  if (tx.reference && tx.reference.trim()) return tx.reference.trim().toUpperCase();
+  const digits = tx.id.replace(/\D/g, '');
+  if (digits.length >= 8) return `EMR-${digits.slice(-8)}`;
+  const clean = tx.id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return `EMR-${(clean || '00000001').slice(-8).padStart(8, '0')}`;
+}
+
+function inferTransactionCategory(tx: TransactionEntry): string {
+  if (tx.category && tx.category.trim()) return tx.category.trim();
+  const t = tx.title.toLowerCase();
+  if (t.includes('withdraw')) return 'Bank Withdrawal';
+  if (t.includes('block mined') || t.includes('mining')) return 'Block Mining Reward';
+  if (t.includes('daily') || t.includes('check-in')) return 'Daily Check-in Bonus';
+  if (t.includes('ai training')) return 'AI Model Training Reward';
+  if (t.includes('referral') || t.includes('invite')) return 'Referral Bonus';
+  if (t.includes('watch') || t.includes('video')) return 'Watch to Earn Reward';
+  if (t.includes('airtime')) return 'Airtime Top-Up';
+  if (t.includes('data')) return 'Mobile Data Purchase';
+  return tx.type === 'credit' ? 'Wallet Credit' : 'Wallet Debit';
 }
 
 function normalizeChannelUrl(raw: string): string | null {
@@ -475,6 +505,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   } | null>(null);
   const [watchSecondsLeft, setWatchSecondsLeft] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [selectedReceiptTx, setSelectedReceiptTx] = useState<TransactionEntry | null>(null);
 
   // Daily Block Mining State (persisted per user/day across reloads)
   const blocksMinedStorageKey = `evermore_blocks_mined_${user.uid}_${getLocalDateKey()}`;
@@ -1893,7 +1924,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
 
     const nextBalance = balance - amountNum;
-    const baseEntry = createTransactionEntry(`Withdrawal to ${withdrawBank}`, amountNum, 'debit');
+    const baseEntry = createTransactionEntry(`Withdrawal to ${withdrawBank}`, amountNum, 'debit', {
+      category: 'Bank Withdrawal',
+      bankName: withdrawBank,
+      accountNumber: cleanAcctNo,
+      accountName: withdrawAccountName.trim(),
+      ecoinCode: enteredCode,
+    });
     const entry: TransactionEntry = isUnlimited
       ? baseEntry
       : { ...baseEntry, consumedEcoinCode: enteredCode };
@@ -1985,7 +2022,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
 
     const nextBalance = balance - num;
-    const entry = createTransactionEntry(`${serviceLabel} (${serviceNetwork})`, num, 'debit');
+    const entry = createTransactionEntry(`${serviceLabel} (${serviceNetwork})`, num, 'debit', {
+      category: serviceLabel,
+      network: serviceNetwork,
+      ...(servicePhone.trim() ? { recipientPhone: servicePhone.trim() } : {}),
+    });
     const nextTransactions = [entry, ...transactions].slice(0, 50);
 
     setBalance(nextBalance);
@@ -2031,6 +2072,177 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const handleCopyCode = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
     showToast(`Copied Ecoin code: ${code}`);
+  };
+
+  const handleCopyReceiptDetails = (tx: TransactionEntry) => {
+    const ref = getReceiptReference(tx);
+    const category = inferTransactionCategory(tx);
+    const status = tx.status ?? 'Successful';
+    const sign = tx.type === 'credit' ? '+' : '-';
+    const lines = [
+      'EVERMORE TRANSACTION RECEIPT',
+      `Status: ${status}`,
+      `Amount: ${sign}₦${tx.amount.toLocaleString('en-NG')}`,
+      `Description: ${tx.title}`,
+      `Category: ${category}`,
+      `Reference: ${ref}`,
+      `Date: ${tx.date || 'N/A'}`,
+      `Account Holder: ${user.name} (${user.email})`,
+    ];
+    if (tx.bankName) lines.push(`Recipient Bank: ${tx.bankName}`);
+    if (tx.accountName) lines.push(`Account Name: ${tx.accountName}`);
+    if (tx.accountNumber) lines.push(`Account Number: ${tx.accountNumber}`);
+    if (tx.ecoinCode || tx.consumedEcoinCode) {
+      lines.push(`Ecoin Code: ${tx.ecoinCode || tx.consumedEcoinCode}`);
+    }
+    if (tx.network) lines.push(`Network: ${tx.network}`);
+    if (tx.recipientPhone) lines.push(`Recipient Phone: ${tx.recipientPhone}`);
+
+    navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+    showToast(`Receipt details copied (${ref}).`);
+  };
+
+  const handleDownloadReceiptImage = (tx: TransactionEntry) => {
+    try {
+      const ref = getReceiptReference(tx);
+      const category = inferTransactionCategory(tx);
+      const status = tx.status ?? 'Successful';
+      const isCredit = tx.type === 'credit';
+      const rows: Array<[string, string]> = [
+        ['Status', status],
+        ['Reference', ref],
+        ['Transaction Type', isCredit ? 'Wallet Credit' : 'Wallet Debit'],
+        ['Category', category],
+        ['Description', tx.title],
+        ['Date & Time', tx.date || 'N/A'],
+        ['Account Holder', user.name],
+      ];
+      if (tx.bankName) rows.push(['Recipient Bank', tx.bankName]);
+      if (tx.accountName) rows.push(['Account Name', tx.accountName]);
+      if (tx.accountNumber) rows.push(['Account Number', tx.accountNumber]);
+      if (tx.ecoinCode || tx.consumedEcoinCode) {
+        rows.push(['Ecoin Code', tx.ecoinCode || tx.consumedEcoinCode || '']);
+      }
+      if (tx.network) rows.push(['Network', tx.network]);
+      if (tx.recipientPhone) rows.push(['Recipient Phone', tx.recipientPhone]);
+
+      const width = 760;
+      const height = 390 + rows.length * 52;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        showToast('Could not generate receipt image.');
+        return;
+      }
+
+      // Background
+      ctx.fillStyle = '#f8f5ff';
+      ctx.fillRect(0, 0, width, height);
+
+      // Card container
+      const pad = 32;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#e9d5ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, width - pad * 2, height - pad * 2, 28);
+      ctx.fill();
+      ctx.stroke();
+
+      // Header band
+      const grad = ctx.createLinearGradient(pad, pad, width - pad, pad + 130);
+      grad.addColorStop(0, '#7c3aed');
+      grad.addColorStop(1, '#5b21b6');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, width - pad * 2, 130, [28, 28, 0, 0]);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('EverMore', pad + 32, pad + 56);
+
+      ctx.fillStyle = '#e9d5ff';
+      ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Official Transaction Receipt', pad + 32, pad + 84);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 14px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(ref, width - pad - 32, pad + 62);
+
+      // Hero Amount
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isCredit ? '#059669' : '#1e1b4b';
+      ctx.font = '800 44px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(
+        `${isCredit ? '+' : '-'}₦${tx.amount.toLocaleString('en-NG')}`,
+        width / 2,
+        pad + 205
+      );
+
+      // Status pill
+      ctx.fillStyle = '#ecfdf5';
+      ctx.beginPath();
+      ctx.roundRect(width / 2 - 74, pad + 222, 148, 32, 16);
+      ctx.fill();
+      ctx.fillStyle = '#047857';
+      ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`✓ ${status}`, width / 2, pad + 243);
+
+      // Dashed divider
+      ctx.strokeStyle = '#d8b4fe';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(pad + 32, pad + 278);
+      ctx.lineTo(width - pad - 32, pad + 278);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Detail rows
+      let y = pad + 320;
+      for (const [label, value] of rows) {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+        ctx.fillText(label, pad + 36, y);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#1e1b4b';
+        ctx.font = '700 15px system-ui, -apple-system, sans-serif';
+        const displayVal = value.length > 34 ? `${value.slice(0, 31)}...` : value;
+        ctx.fillText(displayVal, width - pad - 36, y);
+
+        ctx.strokeStyle = '#f3e8ff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pad + 36, y + 16);
+        ctx.lineTo(width - pad - 36, y + 16);
+        ctx.stroke();
+        y += 52;
+      }
+
+      // Footer note
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Generated securely by EverMore Wallet', width / 2, height - pad - 18);
+
+      const url = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `EverMore-Receipt-${ref}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast('Receipt saved to your device.');
+    } catch {
+      showToast('Could not save receipt image. Use Copy Details instead.');
+    }
   };
 
   const handleDismissApprovedCodePopup = () => {
@@ -3030,9 +3242,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         {transactions.slice(0, 3).map((tx) => {
                           const isCredit = tx.type === 'credit';
                           return (
-                            <div
+                            <button
                               key={tx.id}
-                              className="py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
+                              type="button"
+                              onClick={() => setSelectedReceiptTx(tx)}
+                              className="w-full text-left py-2.5 px-1.5 -mx-1.5 first:pt-1.5 last:pb-1 rounded-xl hover:bg-purple-50/70 dark:hover:bg-[#220e42]/70 active:scale-[0.99] transition-all flex items-center justify-between gap-3 cursor-pointer"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <div
@@ -3053,21 +3267,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                     {tx.title}
                                   </p>
                                   <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
-                                    {tx.date}
+                                    {tx.date} · Tap for receipt
                                   </p>
                                 </div>
                               </div>
-                              <p
-                                className={`font-mono-num text-xs sm:text-sm font-extrabold shrink-0 ${
-                                  isCredit
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-[#1e1b4b] dark:text-purple-100'
-                                }`}
-                              >
-                                {isCredit ? '+' : '-'}₦
-                                {tx.amount.toLocaleString('en-NG')}
-                              </p>
-                            </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <p
+                                  className={`font-mono-num text-xs sm:text-sm font-extrabold ${
+                                    isCredit
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-[#1e1b4b] dark:text-purple-100'
+                                  }`}
+                                >
+                                  {isCredit ? '+' : '-'}₦
+                                  {tx.amount.toLocaleString('en-NG')}
+                                </p>
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-[#a78bfa]" />
+                              </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -4539,32 +4756,60 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-purple-100 dark:divide-[#2a134f]">
-                {transactions.map((tx) => (
-                  <div
-                    key={tx.id}
-                    className="py-3 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-[#1e1b4b] dark:text-white">
-                        {tx.title}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
-                        {tx.date}
-                      </p>
-                    </div>
-                    <span
-                      className={`font-mono-num font-extrabold shrink-0 ${
-                        tx.type === 'credit'
-                          ? 'text-[#7c3aed] dark:text-[#c084fc]'
-                          : 'text-red-600 dark:text-red-400'
-                      }`}
-                    >
-                      {tx.type === 'credit' ? '+' : '-'}₦
-                      {tx.amount.toLocaleString('en-NG')}
-                    </span>
-                  </div>
-                ))}
+              <div className="space-y-2">
+                <p className="text-[11px] text-slate-500 dark:text-[#b794f4]">
+                  Tap any transaction below to view or save its receipt.
+                </p>
+                <div className="divide-y divide-purple-100 dark:divide-[#2a134f]">
+                  {transactions.map((tx) => {
+                    const isCredit = tx.type === 'credit';
+                    return (
+                      <button
+                        key={tx.id}
+                        type="button"
+                        onClick={() => setSelectedReceiptTx(tx)}
+                        className="w-full text-left py-3 px-2 -mx-2 rounded-xl hover:bg-purple-50/80 dark:hover:bg-[#220e42]/80 active:scale-[0.99] transition-all flex items-center justify-between gap-2.5 text-xs cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                              isCredit
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-purple-50 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
+                            }`}
+                          >
+                            {isCredit ? (
+                              <ArrowDownLeft className="w-4 h-4 stroke-[2.2]" />
+                            ) : (
+                              <ArrowUpRight className="w-4 h-4 stroke-[2.2]" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#1e1b4b] dark:text-white truncate">
+                              {tx.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
+                              {tx.date} · <span className="text-[#7c3aed] dark:text-[#c084fc] font-semibold">View receipt</span>
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`font-mono-num font-extrabold ${
+                              isCredit
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {isCredit ? '+' : '-'}₦
+                            {tx.amount.toLocaleString('en-NG')}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#a78bfa]" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </section>
@@ -5802,6 +6047,224 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Transaction Receipt Modal */}
+      <AnimatePresence>
+        {selectedReceiptTx && (() => {
+          const tx = selectedReceiptTx;
+          const isCredit = tx.type === 'credit';
+          const receiptRef = getReceiptReference(tx);
+          const category = inferTransactionCategory(tx);
+          const status = tx.status ?? 'Successful';
+          const usedCode = tx.ecoinCode || tx.consumedEcoinCode;
+
+          return (
+            <motion.div
+              key="tx-receipt-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSelectedReceiptTx(null)}
+              className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+            >
+              <motion.div
+                key="tx-receipt-card"
+                initial={{ opacity: 0, scale: 0.94, y: 14 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#17092e] border border-purple-200 dark:border-[#331860] shadow-2xl overflow-hidden my-auto"
+              >
+                {/* Receipt Brand Header */}
+                <div className="bg-gradient-to-r from-[#7c3aed] to-[#5b21b6] px-5 py-4 text-white flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                      <Receipt className="w-4 h-4 text-white" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold tracking-tight leading-tight">
+                        EverMore Receipt
+                      </p>
+                      <p className="text-[10.5px] text-purple-100/90 truncate">
+                        Official Transaction Record
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReceiptTx(null)}
+                    aria-label="Close transaction receipt"
+                    className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white cursor-pointer shrink-0 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Hero Amount & Status */}
+                <div className="px-5 pt-5 pb-4 text-center space-y-2">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{status}</span>
+                  </div>
+                  <p
+                    className={`font-mono-num text-3xl font-extrabold tracking-tight ${
+                      isCredit
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[#1e1b4b] dark:text-white'
+                    }`}
+                  >
+                    {isCredit ? '+' : '-'}₦{tx.amount.toLocaleString('en-NG')}
+                  </p>
+                  <p className="text-xs font-bold text-slate-700 dark:text-purple-100">
+                    {tx.title}
+                  </p>
+                </div>
+
+                {/* Perforated Divider */}
+                <div className="relative flex items-center px-4">
+                  <div className="w-full border-t-2 border-dashed border-purple-200 dark:border-[#331860]" />
+                </div>
+
+                {/* Receipt Key-Value Rows */}
+                <div className="px-5 py-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-[#b794f4]">Reference ID</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(receiptRef).catch(() => {});
+                        showToast(`Reference copied: ${receiptRef}`);
+                      }}
+                      className="font-mono-num font-bold text-[#7c3aed] dark:text-[#c084fc] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                    >
+                      <span>{receiptRef}</span>
+                      <Copy className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-[#b794f4]">Transaction Type</span>
+                    <span
+                      className={`font-bold ${
+                        isCredit
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-[#1e1b4b] dark:text-white'
+                      }`}
+                    >
+                      {isCredit ? 'Credit (Inflow)' : 'Debit (Outflow)'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-[#b794f4]">Category</span>
+                    <span className="font-bold text-[#1e1b4b] dark:text-white text-right">
+                      {category}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-[#b794f4]">Date &amp; Time</span>
+                    <span className="font-semibold text-[#1e1b4b] dark:text-white text-right">
+                      {tx.date || 'Completed'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-[#b794f4]">Account Holder</span>
+                    <span className="font-bold text-[#1e1b4b] dark:text-white text-right truncate max-w-[190px]">
+                      {user.name}
+                    </span>
+                  </div>
+
+                  {tx.bankName && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Recipient Bank</span>
+                      <span className="font-bold text-[#1e1b4b] dark:text-white text-right">
+                        {tx.bankName}
+                      </span>
+                    </div>
+                  )}
+
+                  {tx.accountName && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Account Name</span>
+                      <span className="font-bold text-[#1e1b4b] dark:text-white text-right truncate max-w-[190px]">
+                        {tx.accountName}
+                      </span>
+                    </div>
+                  )}
+
+                  {tx.accountNumber && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Account Number</span>
+                      <span className="font-mono-num font-bold text-[#1e1b4b] dark:text-white text-right">
+                        {tx.accountNumber}
+                      </span>
+                    </div>
+                  )}
+
+                  {usedCode && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Ecoin Code</span>
+                      <span className="font-mono-num font-bold text-[#7c3aed] dark:text-[#c084fc] text-right">
+                        {usedCode}
+                      </span>
+                    </div>
+                  )}
+
+                  {tx.network && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Network</span>
+                      <span className="font-bold text-[#1e1b4b] dark:text-white text-right">
+                        {tx.network}
+                      </span>
+                    </div>
+                  )}
+
+                  {tx.recipientPhone && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Phone Number</span>
+                      <span className="font-mono-num font-bold text-[#1e1b4b] dark:text-white text-right">
+                        {tx.recipientPhone}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Footer */}
+                <div className="px-5 pb-5 pt-1 space-y-2">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyReceiptDetails(tx)}
+                      className="py-2.5 px-3 rounded-full border border-purple-200 dark:border-[#331860] text-[#7c3aed] dark:text-[#c084fc] hover:bg-purple-50 dark:hover:bg-[#220e42] font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Details</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadReceiptImage(tx)}
+                      className="py-2.5 px-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-[0_4px_12px_rgba(124,58,237,0.3)] cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Save Receipt</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReceiptTx(null)}
+                    className="w-full py-2 rounded-full text-slate-500 dark:text-[#b794f4] hover:text-[#1e1b4b] dark:hover:text-white font-semibold text-xs cursor-pointer transition-colors"
+                  >
+                    Close
+                  </button>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
 
       {/* Compact Floating Purple Chat Button */}
       <button

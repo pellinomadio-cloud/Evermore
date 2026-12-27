@@ -9,6 +9,15 @@ export interface TransactionEntry {
   type: 'credit' | 'debit';
   date: string;
   consumedEcoinCode?: string;
+  reference?: string;
+  status?: 'Successful' | 'Pending' | 'Failed';
+  category?: string;
+  bankName?: string;
+  accountNumber?: string;
+  accountName?: string;
+  ecoinCode?: string;
+  recipientPhone?: string;
+  network?: string;
 }
 
 const USED_ECOIN_CACHE_PREFIX = 'evermore_used_single_ecoins_v1_';
@@ -278,6 +287,33 @@ function toTransactions(value: unknown): TransactionEntry[] {
       date: typeof item.date === 'string' ? item.date : '',
       ...(typeof item.consumedEcoinCode === 'string' && item.consumedEcoinCode.trim()
         ? { consumedEcoinCode: item.consumedEcoinCode.trim().toUpperCase() }
+        : {}),
+      ...(typeof item.reference === 'string' && item.reference.trim()
+        ? { reference: item.reference.trim() }
+        : {}),
+      ...(item.status === 'Successful' || item.status === 'Pending' || item.status === 'Failed'
+        ? { status: item.status }
+        : {}),
+      ...(typeof item.category === 'string' && item.category.trim()
+        ? { category: item.category.trim() }
+        : {}),
+      ...(typeof item.bankName === 'string' && item.bankName.trim()
+        ? { bankName: item.bankName.trim() }
+        : {}),
+      ...(typeof item.accountNumber === 'string' && item.accountNumber.trim()
+        ? { accountNumber: item.accountNumber.trim() }
+        : {}),
+      ...(typeof item.accountName === 'string' && item.accountName.trim()
+        ? { accountName: item.accountName.trim() }
+        : {}),
+      ...(typeof item.ecoinCode === 'string' && item.ecoinCode.trim()
+        ? { ecoinCode: item.ecoinCode.trim().toUpperCase() }
+        : {}),
+      ...(typeof item.recipientPhone === 'string' && item.recipientPhone.trim()
+        ? { recipientPhone: item.recipientPhone.trim() }
+        : {}),
+      ...(typeof item.network === 'string' && item.network.trim()
+        ? { network: item.network.trim() }
         : {}),
     }));
 }
