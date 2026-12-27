@@ -8,6 +8,88 @@ export interface TransactionEntry {
   amount: number;
   type: 'credit' | 'debit';
   date: string;
+  consumedEcoinCode?: string;
+}
+
+const USED_ECOIN_CACHE_PREFIX = 'evermore_used_single_ecoins_v1_';
+
+export function isUnlimitedEcoinCode(
+  code: string,
+  unlimitedApprovedCodes?: Iterable<string>
+): boolean {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return false;
+  if (normalized.startsWith('ECU-')) return true;
+  if (!unlimitedApprovedCodes) return false;
+  for (const item of unlimitedApprovedCodes) {
+    if (item.trim().toUpperCase() === normalized) return true;
+  }
+  return false;
+}
+
+export function loadConsumedSingleUseEcoins(uid: string): string[] {
+  if (typeof window === 'undefined' || !uid) return [];
+  try {
+    const raw = window.localStorage.getItem(`${USED_ECOIN_CACHE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().toUpperCase())
+          .filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordConsumedSingleUseEcoin(uid: string, code: string): string[] {
+  const normalized = code.trim().toUpperCase();
+  const existing = loadConsumedSingleUseEcoins(uid);
+  if (!normalized || existing.includes(normalized)) return existing;
+  const next = [...existing, normalized];
+  if (typeof window !== 'undefined' && uid) {
+    try {
+      window.localStorage.setItem(`${USED_ECOIN_CACHE_PREFIX}${uid}`, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
+
+export function getConsumedEcoinSet(
+  transactions: readonly TransactionEntry[],
+  extraConsumedCodes: readonly string[] = []
+): Set<string> {
+  const consumed = new Set<string>();
+  for (const tx of transactions) {
+    if (typeof tx.consumedEcoinCode === 'string' && tx.consumedEcoinCode.trim()) {
+      consumed.add(tx.consumedEcoinCode.trim().toUpperCase());
+    }
+  }
+  for (const code of extraConsumedCodes) {
+    if (code.trim()) {
+      consumed.add(code.trim().toUpperCase());
+    }
+  }
+  return consumed;
+}
+
+export function getActiveEcoinCodes(
+  purchasedCodes: readonly string[],
+  transactions: readonly TransactionEntry[],
+  unlimitedApprovedCodes?: ReadonlySet<string> | readonly string[],
+  extraConsumedCodes: readonly string[] = []
+): string[] {
+  const consumed = getConsumedEcoinSet(transactions, extraConsumedCodes);
+  return purchasedCodes.filter((code) => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return false;
+    if (isUnlimitedEcoinCode(normalized, unlimitedApprovedCodes)) return true;
+    return !consumed.has(normalized);
+  });
 }
 
 export type UpgradeTier =
@@ -194,6 +276,9 @@ function toTransactions(value: unknown): TransactionEntry[] {
       amount: toSafeNumber(item.amount, 0),
       type: item.type === 'debit' ? 'debit' : 'credit',
       date: typeof item.date === 'string' ? item.date : '',
+      ...(typeof item.consumedEcoinCode === 'string' && item.consumedEcoinCode.trim()
+        ? { consumedEcoinCode: item.consumedEcoinCode.trim().toUpperCase() }
+        : {}),
     }));
 }
 
@@ -1431,10 +1516,169 @@ export function subscribeUserPendingEcoinSubmission(
   };
 }
 
+export async function getUserUnlimitedEcoinCodes(userId: string): Promise<string[]> {
+  try {
+    const { data, error } = await supabase
+      .from('ecoin_submissions')
+      .select('ecoin_code')
+      .eq('user_id', userId)
+      .eq('plan', 'pro')
+      .eq('status', 'approved');
+    if (error || !data) return [];
+    return data
+      .map((row) =>
+        typeof (row as Record<string, unknown>).ecoin_code === 'string'
+          ? String((row as Record<string, unknown>).ecoin_code).trim().toUpperCase()
+          : ''
+      )
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeUserUnlimitedEcoinCodes(
+  userId: string,
+  onData: (codes: string[]) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const codes = await getUserUnlimitedEcoinCodes(userId);
+    if (active) onData(codes);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`ecoin-unlimited-${userId}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ecoin_submissions',
+        filter: `user_id=eq.${userId}`,
+      },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function processWithdrawalWithEcoin(params: {
+  uid: string;
+  ecoinCode: string;
+  isUnlimited: boolean;
+  amount: number;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  nextBalance: number;
+  nextTransactions: TransactionEntry[];
+  nextPurchasedCodes: string[];
+  nextUnseenApprovedCodes: string[];
+  fallbackProfile?: {
+    name: string;
+    email: string;
+    accountTier?: AccountTier;
+    createdAt?: string;
+    referralCode?: string;
+  };
+}): Promise<{
+  balance: number;
+  purchasedCodes: string[];
+  unseenApprovedCodes: string[];
+  transactions: TransactionEntry[];
+  isUnlimited: boolean;
+}> {
+  const normalizedCode = params.ecoinCode.trim().toUpperCase();
+
+  // 1. Try atomic server-side RPC first (enforces single-use consumption directly in Postgres)
+  const { data: rpcData, error: rpcError } = await supabase.rpc('process_withdrawal_with_ecoin', {
+    p_ecoin_code: normalizedCode,
+    p_amount: params.amount,
+    p_bank_name: params.bankName,
+    p_account_number: params.accountNumber,
+    p_account_name: params.accountName,
+  });
+
+  if (!rpcError && rpcData && typeof rpcData === 'object') {
+    const row = rpcData as Record<string, unknown>;
+    return {
+      balance: toSafeNumber(row.balance, params.nextBalance),
+      purchasedCodes: toStringArray(row.purchasedCodes),
+      unseenApprovedCodes: toStringArray(row.unseenApprovedCodes),
+      transactions: toTransactions(row.transactions),
+      isUnlimited: Boolean(row.isUnlimited),
+    };
+  }
+
+  // If the RPC explicitly rejected the withdrawal (invalid/used code or insufficient balance), surface it
+  const rpcErrMsg = (rpcError?.message || '').toLowerCase();
+  const isMissingRpc =
+    rpcError?.code === '42883' ||
+    rpcError?.code === 'PGRST202' ||
+    rpcErrMsg.includes('could not find the function') ||
+    rpcErrMsg.includes('does not exist');
+
+  if (rpcError && !isMissingRpc) {
+    throw formatSupabaseError(rpcError, 'Withdrawal could not be processed.');
+  }
+
+  // 2. Graceful fallback when live Supabase hasn't run the new RPC SQL yet:
+  // Always persist consumed single-use code inside the transaction entry AND try updating purchased_codes.
+  try {
+    await updateUserWallet(
+      params.uid,
+      {
+        balance: params.nextBalance,
+        transactions: params.nextTransactions,
+        unseenApprovedCodes: params.nextUnseenApprovedCodes,
+        ...(!params.isUnlimited ? { purchasedCodes: params.nextPurchasedCodes } : {}),
+      },
+      params.fallbackProfile
+    );
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
+    const isCodeGuardBlocked =
+      errMsg.includes('ecoin codes can only be issued') || errMsg.includes('permission denied');
+    if (!params.isUnlimited && isCodeGuardBlocked) {
+      // Old trigger blocks direct purchased_codes edits; persist balance + transactions (which carries consumedEcoinCode)
+      await updateUserWallet(
+        params.uid,
+        {
+          balance: params.nextBalance,
+          transactions: params.nextTransactions,
+          unseenApprovedCodes: params.nextUnseenApprovedCodes,
+        },
+        params.fallbackProfile
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  return {
+    balance: params.nextBalance,
+    purchasedCodes: params.nextPurchasedCodes,
+    unseenApprovedCodes: params.nextUnseenApprovedCodes,
+    transactions: params.nextTransactions,
+    isUnlimited: params.isUnlimited,
+  };
+}
+
 export async function approveEcoinSubmission(
   submission: EcoinSubmission
 ): Promise<string> {
-  const code = `EC-${Math.floor(100000 + Math.random() * 900000)}`;
+  const prefix = submission.plan === 'pro' ? 'ECU' : 'EC';
+  const code = `${prefix}-${Math.floor(100000 + Math.random() * 900000)}`;
 
   const { error: subErr } = await supabase
     .from('ecoin_submissions')

@@ -244,7 +244,10 @@ begin
     raise exception 'Permission denied: account tier upgrades require admin approval.';
   end if;
   if new.purchased_codes is distinct from old.purchased_codes then
-    raise exception 'Permission denied: Ecoin codes can only be issued after admin approval.';
+    -- Users may only consume (remove) an already-owned code; adding or forging codes requires admin approval
+    if not (coalesce(new.purchased_codes, '{}') <@ coalesce(old.purchased_codes, '{}')) then
+      raise exception 'Permission denied: Ecoin codes can only be issued after admin approval.';
+    end if;
   end if;
   if old.referred_by is not null and new.referred_by is distinct from old.referred_by then
     raise exception 'Permission denied: referral attribution cannot be changed.';
@@ -346,6 +349,132 @@ $$;
 
 revoke all on function public.apply_referral_reward(text, text) from public;
 grant execute on function public.apply_referral_reward(text, text) to authenticated;
+
+-- Secure atomic withdrawal RPC: validates Ecoin code, deducts balance, and consumes single-use codes
+-- while preserving VIP Unlimited Ecoin codes (ECU-* or approved 'pro' plan submissions).
+create or replace function public.process_withdrawal_with_ecoin(
+  p_ecoin_code text,
+  p_amount numeric,
+  p_bank_name text,
+  p_account_number text default '',
+  p_account_name text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_caller_id uuid := auth.uid();
+  v_code text := upper(trim(coalesce(p_ecoin_code, '')));
+  v_bank text := trim(coalesce(p_bank_name, 'Bank'));
+  v_profile record;
+  v_is_unlimited boolean := false;
+  v_next_balance numeric(14, 2);
+  v_next_codes text[];
+  v_next_unseen text[];
+  v_tx jsonb;
+  v_txs jsonb;
+begin
+  if v_caller_id is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  if v_code = '' then
+    raise exception 'A valid purchased Ecoin code is required.';
+  end if;
+
+  if p_amount is null or p_amount <= 0 then
+    raise exception 'Invalid withdrawal amount.';
+  end if;
+
+  select id, balance, purchased_codes, unseen_approved_codes, transactions
+  into v_profile
+  from public.profiles
+  where id = v_caller_id
+  for update;
+
+  if not found then
+    raise exception 'User profile not found.';
+  end if;
+
+  if not (v_code = any(coalesce(v_profile.purchased_codes, '{}'))) then
+    raise exception 'Invalid or already used Ecoin code. Please purchase a new Ecoin code.';
+  end if;
+
+  if p_amount > v_profile.balance then
+    raise exception 'Insufficient balance.';
+  end if;
+
+  -- Unlimited if issued with ECU- prefix or linked to an approved VIP Unlimited ('pro') purchase
+  if v_code like 'ECU-%' then
+    v_is_unlimited := true;
+  else
+    select exists (
+      select 1
+      from public.ecoin_submissions
+      where user_id = v_caller_id
+        and status = 'approved'
+        and plan = 'pro'
+        and upper(trim(coalesce(ecoin_code, ''))) = v_code
+    )
+    into v_is_unlimited;
+  end if;
+
+  v_next_balance := v_profile.balance - p_amount;
+
+  if v_is_unlimited then
+    v_next_codes := coalesce(v_profile.purchased_codes, '{}');
+    v_next_unseen := coalesce(v_profile.unseen_approved_codes, '{}');
+  else
+    v_next_codes := array_remove(coalesce(v_profile.purchased_codes, '{}'), v_code);
+    v_next_unseen := array_remove(coalesce(v_profile.unseen_approved_codes, '{}'), v_code);
+  end if;
+
+  v_tx := jsonb_build_object(
+    'id', 'tx-' || floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text,
+    'title', 'Withdrawal to ' || v_bank,
+    'amount', p_amount,
+    'type', 'debit',
+    'date', to_char(now(), 'Mon DD, HH24:MI')
+  );
+
+  if not v_is_unlimited then
+    v_tx := v_tx || jsonb_build_object('consumedEcoinCode', v_code);
+  end if;
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_txs
+  from (
+    select elem
+    from jsonb_array_elements(jsonb_build_array(v_tx) || coalesce(v_profile.transactions, '[]'::jsonb))
+    with ordinality as t(elem, ord)
+    where ord <= 50
+    order by ord
+  ) sub;
+
+  perform set_config('app.bypass_profile_guard', 'on', true);
+
+  update public.profiles
+  set
+    balance = v_next_balance,
+    purchased_codes = v_next_codes,
+    unseen_approved_codes = v_next_unseen,
+    transactions = v_txs
+  where id = v_caller_id;
+
+  return jsonb_build_object(
+    'balance', v_next_balance,
+    'purchasedCodes', to_jsonb(v_next_codes),
+    'unseenApprovedCodes', to_jsonb(v_next_unseen),
+    'transactions', v_txs,
+    'isUnlimited', v_is_unlimited
+  );
+end;
+$$;
+
+revoke all on function public.process_withdrawal_with_ecoin(text, numeric, text, text, text) from public;
+grant execute on function public.process_withdrawal_with_ecoin(text, numeric, text, text, text) to authenticated;
 
 -- ============================================================================
 -- ROW LEVEL SECURITY (RLS) POLICIES

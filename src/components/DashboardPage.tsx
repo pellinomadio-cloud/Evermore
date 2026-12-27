@@ -73,14 +73,20 @@ import {
   EcoinPrices,
   EcoinSubmission,
   generateReferralCode,
+  getActiveEcoinCodes,
   getCompanyBankDetails,
+  getConsumedEcoinSet,
   getEcoinPrices,
   getEcoinSubmissionById,
   getLocalDateKey,
   getUpgradeSubmissionById,
   getUserPendingEcoinSubmission,
   getUserPendingUpgradeSubmission,
+  isUnlimitedEcoinCode,
   loadCachedWallet,
+  loadConsumedSingleUseEcoins,
+  processWithdrawalWithEcoin,
+  recordConsumedSingleUseEcoin,
   REFERRAL_REWARD_AMOUNT,
   saveCachedSession,
   saveCachedWallet,
@@ -92,6 +98,7 @@ import {
   subscribeUserPendingEcoinSubmission,
   subscribeUserPendingUpgradeSubmission,
   subscribeUserSupportThread,
+  subscribeUserUnlimitedEcoinCodes,
   subscribeUserWallet,
   SupportThread,
   TransactionEntry,
@@ -553,6 +560,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [withdrawEcoinCode, setWithdrawEcoinCode] = useState('');
   const [withdrawError, setWithdrawError] = useState('');
   const [withdrawSuccess, setWithdrawSuccess] = useState('');
+  const [isWithdrawing, setIsWithdrawing] = useState(false);
+  const [unlimitedApprovedCodes, setUnlimitedApprovedCodes] = useState<string[]>([]);
+  const [consumedSingleUseCodes, setConsumedSingleUseCodes] = useState<string[]>(() =>
+    loadConsumedSingleUseEcoins(user.uid)
+  );
 
   // Buy Ecoin & Payment Proof State
   const [companyBank, setCompanyBank] = useState<CompanyBankDetails>(DEFAULT_COMPANY_BANK);
@@ -746,6 +758,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setAdminNotifications(items);
     });
 
+    const unsubUnlimitedEcoins = subscribeUserUnlimitedEcoinCodes(user.uid, (codes) => {
+      setUnlimitedApprovedCodes(codes);
+    });
+
+    setConsumedSingleUseCodes(loadConsumedSingleUseEcoins(user.uid));
+
     return () => {
       unsubWallet();
       unsubPendingEcoin();
@@ -755,6 +773,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       unsubLinks();
       unsubSupport();
       unsubNotifications();
+      unsubUnlimitedEcoins();
     };
   }, [user.uid]);
 
@@ -1795,8 +1814,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     };
   }, []);
 
+  const consumedEcoinSet = getConsumedEcoinSet(transactions, consumedSingleUseCodes);
+  const activeEcoinCodes = getActiveEcoinCodes(
+    purchasedCodes,
+    transactions,
+    unlimitedApprovedCodes,
+    consumedSingleUseCodes
+  );
+  const activeUnseenApprovedCodes = unseenApprovedCodes.filter((code) => {
+    const normalized = code.trim().toUpperCase();
+    return (
+      isUnlimitedEcoinCode(normalized, unlimitedApprovedCodes) ||
+      !consumedEcoinSet.has(normalized)
+    );
+  });
+  const hasUnlimitedEcoin = activeEcoinCodes.some((code) =>
+    isUnlimitedEcoinCode(code, unlimitedApprovedCodes)
+  );
+
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWithdrawing) return;
     setWithdrawError('');
     setWithdrawSuccess('');
 
@@ -1822,10 +1860,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       return;
     }
 
-    // Strict check: user must have purchased an Ecoin code and entered a valid purchased code
-    if (purchasedCodes.length === 0 || !purchasedCodes.includes(enteredCode)) {
+    const isUnlimited = isUnlimitedEcoinCode(enteredCode, unlimitedApprovedCodes);
+
+    if (!isUnlimited && consumedEcoinSet.has(enteredCode)) {
       setWithdrawError(
-        'Withdrawal blocked: You do not have a valid purchased Ecoin code. Please purchase an Ecoin code first to unlock withdrawal.'
+        'This single-use Ecoin code has already been used. Please purchase a new Ecoin code (or VIP Unlimited for unlimited withdrawals).'
+      );
+      return;
+    }
+
+    // Strict check: user must have an active (unused or unlimited) purchased Ecoin code
+    const matchedCode = activeEcoinCodes.find(
+      (code) => code.trim().toUpperCase() === enteredCode
+    );
+    if (!matchedCode) {
+      setWithdrawError(
+        'Withdrawal blocked: You do not have a valid unused Ecoin code. Please purchase an Ecoin code first to unlock withdrawal.'
       );
       return;
     }
@@ -1842,37 +1892,80 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       return;
     }
 
-    // Consume balance and mark withdrawal complete
     const nextBalance = balance - amountNum;
-    const entry = createTransactionEntry(`Withdrawal to ${withdrawBank}`, amountNum, 'debit');
+    const baseEntry = createTransactionEntry(`Withdrawal to ${withdrawBank}`, amountNum, 'debit');
+    const entry: TransactionEntry = isUnlimited
+      ? baseEntry
+      : { ...baseEntry, consumedEcoinCode: enteredCode };
     const nextTransactions = [entry, ...transactions].slice(0, 50);
+    const nextPurchasedCodes = isUnlimited
+      ? purchasedCodes
+      : purchasedCodes.filter((code) => code.trim().toUpperCase() !== enteredCode);
+    const nextUnseenApprovedCodes = isUnlimited
+      ? unseenApprovedCodes
+      : unseenApprovedCodes.filter((code) => code.trim().toUpperCase() !== enteredCode);
 
-    setBalance(nextBalance);
-    setTransactions(nextTransactions);
-    setWithdrawSuccess(
-      `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${withdrawAccountName.trim()} (${withdrawBank} - ${cleanAcctNo}) has been approved using Ecoin code ${enteredCode}!`
-    );
-    setWithdrawAccountNumber('');
-    setWithdrawBank('');
-    setWithdrawAccountName('');
-    setWithdrawAmount('');
-    setWithdrawEcoinCode('');
-
+    setIsWithdrawing(true);
     try {
-      await updateUserWallet(
-        user.uid,
-        {
-          balance: nextBalance,
-          transactions: nextTransactions,
-        },
-        walletFallbackProfile
-      );
-      persistLocalWalletSnapshot({
-        balance: nextBalance,
-        transactions: nextTransactions,
+      const result = await processWithdrawalWithEcoin({
+        uid: user.uid,
+        ecoinCode: enteredCode,
+        isUnlimited,
+        amount: amountNum,
+        bankName: withdrawBank,
+        accountNumber: cleanAcctNo,
+        accountName: withdrawAccountName.trim(),
+        nextBalance,
+        nextTransactions,
+        nextPurchasedCodes,
+        nextUnseenApprovedCodes,
+        fallbackProfile: walletFallbackProfile,
       });
-    } catch {
-      showToast('Failed to sync withdrawal to Supabase.');
+
+      const finalIsUnlimited = result.isUnlimited;
+      const finalPurchasedCodes = finalIsUnlimited
+        ? result.purchasedCodes
+        : result.purchasedCodes.filter((code) => code.trim().toUpperCase() !== enteredCode);
+      const finalUnseenCodes = finalIsUnlimited
+        ? result.unseenApprovedCodes
+        : result.unseenApprovedCodes.filter((code) => code.trim().toUpperCase() !== enteredCode);
+
+      if (!finalIsUnlimited) {
+        const updatedConsumed = recordConsumedSingleUseEcoin(user.uid, enteredCode);
+        setConsumedSingleUseCodes(updatedConsumed);
+      }
+
+      setBalance(result.balance);
+      setTransactions(result.transactions);
+      setPurchasedCodes(finalPurchasedCodes);
+      setUnseenApprovedCodes(finalUnseenCodes);
+
+      persistLocalWalletSnapshot({
+        balance: result.balance,
+        transactions: result.transactions,
+        purchasedCodes: finalPurchasedCodes,
+        unseenApprovedCodes: finalUnseenCodes,
+      });
+
+      setWithdrawSuccess(
+        finalIsUnlimited
+          ? `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${withdrawAccountName.trim()} (${withdrawBank} - ${cleanAcctNo}) has been approved! Your VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited future withdrawals.`
+          : `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${withdrawAccountName.trim()} (${withdrawBank} - ${cleanAcctNo}) has been approved! Single-use Ecoin ${enteredCode} has been redeemed — purchase a new Ecoin or VIP Unlimited for your next withdrawal.`
+      );
+      setWithdrawAccountNumber('');
+      setWithdrawBank('');
+      setWithdrawAccountName('');
+      setWithdrawAmount('');
+      setWithdrawEcoinCode('');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to sync withdrawal to Supabase. Please try again.';
+      setWithdrawError(msg);
+      showToast(msg);
+    } finally {
+      setIsWithdrawing(false);
     }
   };
 
@@ -1946,7 +2039,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const handleUseApprovedCodeForWithdraw = () => {
-    const latestCode = unseenApprovedCodes[unseenApprovedCodes.length - 1] || '';
+    const latestCode = activeUnseenApprovedCodes[activeUnseenApprovedCodes.length - 1] || '';
     setUnseenApprovedCodes([]);
     void updateUserWallet(user.uid, { unseenApprovedCodes: [] }, walletFallbackProfile);
     if (latestCode) {
@@ -2574,7 +2667,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               ? '••••••••'
                               : currencyView === 'NGN'
                               ? `₦${displayBalance.toLocaleString('en-NG')}`
-                              : `${purchasedCodes.length} Ecoin`}
+                              : hasUnlimitedEcoin
+                              ? 'Unlimited Ecoin'
+                              : `${activeEcoinCodes.length} Ecoin`}
                           </p>
 
                           <AnimatePresence>
@@ -3190,13 +3285,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </button>
                 </div>
 
-                {purchasedCodes.length > 0 && (
+                {activeEcoinCodes.length > 0 && (
                   <div className="mb-2.5 p-3 rounded-xl bg-[#f3e8ff]/80 dark:bg-[#220e42] border border-purple-200 dark:border-[#3b1c6e] space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-[11px] font-extrabold text-[#7c3aed] dark:text-[#c084fc] flex items-center gap-1.5">
                         <KeyRound className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          Your Purchased Ecoin{purchasedCodes.length > 1 ? ' Codes' : ' Code'}
+                          Your Available Ecoin{activeEcoinCodes.length > 1 ? ' Codes' : ' Code'}
                         </span>
                       </p>
                       <span className="text-[10px] font-semibold text-slate-500 dark:text-[#c4b5fd]">
@@ -3204,17 +3299,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </span>
                     </div>
                     <div className="space-y-1.5">
-                      {purchasedCodes.map((code) => {
+                      {activeEcoinCodes.map((code) => {
                         const isApplied =
                           withdrawEcoinCode.trim().toUpperCase() === code.trim().toUpperCase();
+                        const isCodeUnlimited = isUnlimitedEcoinCode(code, unlimitedApprovedCodes);
                         return (
                           <div
                             key={code}
                             className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-[#150829] border border-purple-200/80 dark:border-[#331860]"
                           >
-                            <span className="font-mono-num text-xs font-extrabold tracking-wider text-[#1e1b4b] dark:text-white truncate">
-                              {code}
-                            </span>
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono-num text-xs font-extrabold tracking-wider text-[#1e1b4b] dark:text-white truncate">
+                                {code}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold uppercase tracking-wide ${
+                                  isCodeUnlimited
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
+                                }`}
+                              >
+                                {isCodeUnlimited ? 'Unlimited' : '1-Time Use'}
+                              </span>
+                            </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
@@ -3263,16 +3370,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   />
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-1">
-                  Note: A valid purchased Ecoin code is required to authorize all
-                  withdrawals.
+                  Standard Ecoin codes can only be used once and disappear after withdrawal.{' '}
+                  <strong className="text-[#7c3aed] dark:text-[#c084fc]">VIP Unlimited Ecoin</strong>{' '}
+                  allows unlimited withdrawals.
                 </p>
               </div>
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-full font-bold text-xs sm:text-sm transition-all mt-2 bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] text-white shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer"
+                disabled={isWithdrawing}
+                className="w-full py-3 rounded-full font-bold text-xs sm:text-sm transition-all mt-2 bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] text-white shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
-                Withdraw Now
+                {isWithdrawing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Processing Withdrawal...</span>
+                  </>
+                ) : (
+                  <span>Withdraw Now</span>
+                )}
               </button>
             </form>
           </section>
@@ -3317,41 +3433,55 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
             )}
 
-            {purchasedCodes.length > 0 && (
+            {activeEcoinCodes.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-bold text-slate-700 dark:text-purple-200">
-                  Your Approved Ecoin Codes ({purchasedCodes.length}):
+                  Your Available Ecoin Codes ({activeEcoinCodes.length}):
                 </p>
                 <div className="space-y-1.5">
-                  {purchasedCodes.map((code) => (
-                    <div
-                      key={code}
-                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs"
-                    >
-                      <span className="font-mono-num font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                        {code}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCode(code)}
-                          className="text-slate-500 hover:text-[#7c3aed] font-semibold cursor-pointer"
-                        >
-                          Copy
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWithdrawEcoinCode(code);
-                            navigateTo('withdraw');
-                          }}
-                          className="text-[#7c3aed] dark:text-[#c084fc] font-bold hover:underline cursor-pointer"
-                        >
-                          Use to Withdraw →
-                        </button>
+                  {activeEcoinCodes.map((code) => {
+                    const isCodeUnlimited = isUnlimitedEcoinCode(code, unlimitedApprovedCodes);
+                    return (
+                      <div
+                        key={code}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span className="font-mono-num font-bold text-[#7c3aed] dark:text-[#c084fc]">
+                            {code}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold uppercase tracking-wide ${
+                              isCodeUnlimited
+                                ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-purple-100 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
+                            }`}
+                          >
+                            {isCodeUnlimited ? 'Unlimited' : '1-Time Use'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCode(code)}
+                            className="text-slate-500 hover:text-[#7c3aed] font-semibold cursor-pointer"
+                          >
+                            Copy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWithdrawEcoinCode(code);
+                              navigateTo('withdraw');
+                            }}
+                            className="text-[#7c3aed] dark:text-[#c084fc] font-bold hover:underline cursor-pointer"
+                          >
+                            Use to Withdraw →
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -3381,7 +3511,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       ₦{ecoinPrices.standardPrice.toLocaleString('en-NG')}
                     </p>
                     <p className="text-[10px] text-slate-500 dark:text-purple-200/70 mt-0.5">
-                      1 Withdrawal Code
+                      1-Time Use (1 Withdrawal)
                     </p>
                   </button>
 
@@ -3404,7 +3534,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       ₦{ecoinPrices.proPrice.toLocaleString('en-NG')}
                     </p>
                     <p className="text-[10px] text-slate-500 dark:text-purple-200/70 mt-0.5">
-                      Priority Payouts
+                      Unlimited Withdrawals
                     </p>
                   </button>
                 </div>
@@ -5549,7 +5679,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Approved Ecoin Purchase Popup Notification */}
-      {unseenApprovedCodes.length > 0 && (
+      {activeUnseenApprovedCodes.length > 0 && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-[#17092e] border border-purple-200 dark:border-[#31175c] rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
@@ -5577,29 +5707,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
 
             <div className="space-y-2">
-              {unseenApprovedCodes.map((code) => (
-                <div
-                  key={code}
-                  className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-[#b794f4]">
-                      Approved Ecoin Code
-                    </p>
-                    <p className="font-mono-num text-base font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
-                      {code}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyCode(code)}
-                    className="px-3 py-1.5 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#e9d5ff] cursor-pointer shrink-0"
+              {activeUnseenApprovedCodes.map((code) => {
+                const isCodeUnlimited = isUnlimitedEcoinCode(code, unlimitedApprovedCodes);
+                return (
+                  <div
+                    key={code}
+                    className="p-3 rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] flex items-center justify-between gap-2"
                   >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy</span>
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-[#b794f4]">
+                        {isCodeUnlimited ? 'VIP Unlimited Ecoin' : '1-Time Use Ecoin'}
+                      </p>
+                      <p className="font-mono-num text-base font-extrabold text-[#7c3aed] dark:text-[#c084fc]">
+                        {code}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(code)}
+                      className="px-3 py-1.5 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#e9d5ff] cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 pt-1">
