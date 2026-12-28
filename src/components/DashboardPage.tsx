@@ -507,6 +507,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [watchSecondsLeft, setWatchSecondsLeft] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [selectedReceiptTx, setSelectedReceiptTx] = useState<TransactionEntry | null>(null);
+  const [transferSuccessPopup, setTransferSuccessPopup] = useState<{
+    heading: string;
+    subtitle: string;
+    amount: number;
+    recipientLabel: string;
+    recipientDetail: string;
+    note?: string;
+    transaction: TransactionEntry;
+  } | null>(null);
 
   // Daily Block Mining State (persisted per user/day across reloads)
   const blocksMinedStorageKey = `evermore_blocks_mined_${user.uid}_${getLocalDateKey()}`;
@@ -1984,11 +1993,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         unseenApprovedCodes: finalUnseenCodes,
       });
 
+      const recipientFullName = withdrawAccountName.trim();
+      const completedTx: TransactionEntry = {
+        ...entry,
+        ...(result.transactions[0] || {}),
+        bankName: result.transactions[0]?.bankName || withdrawBank,
+        accountNumber: result.transactions[0]?.accountNumber || cleanAcctNo,
+        accountName: result.transactions[0]?.accountName || recipientFullName,
+        ecoinCode: result.transactions[0]?.ecoinCode || enteredCode,
+      };
+
       setWithdrawSuccess(
         finalIsUnlimited
-          ? `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${withdrawAccountName.trim()} (${withdrawBank} - ${cleanAcctNo}) has been approved! Your VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited future withdrawals.`
-          : `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${withdrawAccountName.trim()} (${withdrawBank} - ${cleanAcctNo}) has been approved! Single-use Ecoin ${enteredCode} has been redeemed — purchase a new Ecoin or VIP Unlimited for your next withdrawal.`
+          ? `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Your VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited future withdrawals.`
+          : `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Single-use Ecoin ${enteredCode} has been redeemed — purchase a new Ecoin or VIP Unlimited for your next withdrawal.`
       );
+      setTransferSuccessPopup({
+        heading: 'Transfer Successful',
+        subtitle: 'Your bank withdrawal was completed',
+        amount: amountNum,
+        recipientLabel: recipientFullName,
+        recipientDetail: `${withdrawBank} · ${cleanAcctNo}`,
+        note: finalIsUnlimited
+          ? `VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited withdrawals.`
+          : `Single-use Ecoin (${enteredCode}) has been redeemed.`,
+        transaction: completedTx,
+      });
       setWithdrawAccountNumber('');
       setWithdrawBank('');
       setWithdrawAccountName('');
@@ -2029,11 +2059,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
     const nextTransactions = [entry, ...transactions].slice(0, 50);
 
+    const cleanPhone = servicePhone.trim();
     setBalance(nextBalance);
     setTransactions(nextTransactions);
     setServiceStatus(
-      `${serviceLabel} of ₦${num.toLocaleString('en-NG')} for ${servicePhone || 'your account'} (${serviceNetwork}) was completed!`
+      `${serviceLabel} of ₦${num.toLocaleString('en-NG')} for ${cleanPhone || 'your account'} (${serviceNetwork}) was completed!`
     );
+    setTransferSuccessPopup({
+      heading: 'Transfer Successful',
+      subtitle: `${serviceLabel} completed`,
+      amount: num,
+      recipientLabel: cleanPhone || user.name,
+      recipientDetail: `${serviceNetwork} · ${serviceLabel}`,
+      transaction: entry,
+    });
     setServiceAmount('');
     setServicePhone('');
 
@@ -5832,6 +5871,107 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </motion.div>
           );
         })()}
+      </AnimatePresence>
+
+      {/* Green Transfer Successful Popup Modal */}
+      <AnimatePresence>
+        {transferSuccessPopup && (
+          <motion.div
+            key="transfer-success-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setTransferSuccessPopup(null)}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              key="transfer-success-card"
+              initial={{ opacity: 0, scale: 0.9, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 10 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#141a18] border border-emerald-200 dark:border-emerald-800/70 shadow-2xl overflow-hidden"
+            >
+              {/* Vivid Green Success Header */}
+              <div className="bg-gradient-to-br from-emerald-500 via-emerald-600 to-green-600 px-6 pt-7 pb-6 text-center text-white space-y-3">
+                <motion.div
+                  initial={{ scale: 0.5, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ delay: 0.06, type: 'spring', stiffness: 320, damping: 20 }}
+                  className="w-16 h-16 rounded-full bg-white text-emerald-600 shadow-lg flex items-center justify-center mx-auto"
+                >
+                  <CheckCircle2 className="w-10 h-10 stroke-[2.4]" />
+                </motion.div>
+
+                <div className="space-y-1">
+                  <h3 className="text-xl font-extrabold tracking-tight">
+                    {transferSuccessPopup.heading}
+                  </h3>
+                  <p className="text-xs font-medium text-emerald-50/95">
+                    {transferSuccessPopup.subtitle}
+                  </p>
+                </div>
+
+                <p className="font-mono-num tabular-nums text-3xl font-extrabold tracking-tight pt-1">
+                  ₦{transferSuccessPopup.amount.toLocaleString('en-NG')}
+                </p>
+              </div>
+
+              {/* Clean Transfer Summary */}
+              <div className="p-5 space-y-4">
+                <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-100 dark:border-emerald-900/60 divide-y divide-emerald-100 dark:divide-emerald-900/50 text-xs">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-emerald-200/75">Recipient</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-right truncate max-w-[190px]">
+                      {transferSuccessPopup.recipientLabel}
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-emerald-200/75">Details</span>
+                    <span className="font-semibold text-slate-800 dark:text-emerald-100 text-right truncate max-w-[190px]">
+                      {transferSuccessPopup.recipientDetail}
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-slate-500 dark:text-emerald-200/75">Reference</span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-300 text-right">
+                      {getReceiptReference(transferSuccessPopup.transaction)}
+                    </span>
+                  </div>
+                </div>
+
+                {transferSuccessPopup.note && (
+                  <p className="text-xs text-center text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                    {transferSuccessPopup.note}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tx = transferSuccessPopup.transaction;
+                      setTransferSuccessPopup(null);
+                      setSelectedReceiptTx(tx);
+                    }}
+                    className="min-h-[46px] py-2.5 px-4 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Receipt className="w-4 h-4" />
+                    <span>View Receipt</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTransferSuccessPopup(null)}
+                    className="min-h-[46px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold text-xs sm:text-sm shadow-[0_6px_16px_rgba(5,150,105,0.3)] cursor-pointer transition-all"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       {/* Compact Floating Purple Chat Button */}
