@@ -23,6 +23,7 @@ create table if not exists public.profiles (
   referred_by text,
   is_banned boolean not null default false,
   banned_reason text,
+  is_account_verified boolean not null default false,
   is_admin boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -95,6 +96,28 @@ create index if not exists idx_upgrade_submissions_created_at on public.upgrade_
 -- Enforce at most one pending Upgrade submission per user at the database level
 create unique index if not exists uniq_upgrade_one_pending_per_user
   on public.upgrade_submissions (user_id)
+  where (status = 'pending');
+
+-- 4b. ACCOUNT VERIFICATION SUBMISSIONS TABLE (₦12,600 one-time withdrawal verification)
+create table if not exists public.verification_submissions (
+  id text primary key,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  user_name text not null,
+  user_email text not null,
+  amount numeric(14, 2) not null default 12600 check (amount > 0),
+  receipt_name text not null,
+  receipt_preview_url text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'declined')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_verification_submissions_user_id
+  on public.verification_submissions (user_id);
+create index if not exists idx_verification_submissions_created_at
+  on public.verification_submissions (created_at desc);
+-- Enforce at most one pending Verification submission per user at the database level
+create unique index if not exists uniq_verification_one_pending_per_user
+  on public.verification_submissions (user_id)
   where (status = 'pending');
 
 -- 5. SUPPORT CHAT THREADS TABLE
@@ -243,6 +266,9 @@ begin
   if new.account_tier is distinct from old.account_tier then
     raise exception 'Permission denied: account tier upgrades require admin approval.';
   end if;
+  if new.is_account_verified is distinct from old.is_account_verified then
+    raise exception 'Permission denied: account verification requires admin approval.';
+  end if;
   if new.purchased_codes is distinct from old.purchased_codes then
     -- Users may only consume (remove) an already-owned code; adding or forging codes requires admin approval
     if not (coalesce(new.purchased_codes, '{}') <@ coalesce(old.purchased_codes, '{}')) then
@@ -370,6 +396,9 @@ declare
   v_bank text := trim(coalesce(p_bank_name, 'Bank'));
   v_profile record;
   v_is_unlimited boolean := false;
+  v_is_verified boolean := false;
+  v_tx_status text := 'Pending';
+  v_expires_at bigint := null;
   v_next_balance numeric(14, 2);
   v_next_codes text[];
   v_next_unseen text[];
@@ -388,7 +417,7 @@ begin
     raise exception 'Invalid withdrawal amount.';
   end if;
 
-  select id, balance, purchased_codes, unseen_approved_codes, transactions
+  select id, balance, purchased_codes, unseen_approved_codes, transactions, is_account_verified
   into v_profile
   from public.profiles
   where id = v_caller_id
@@ -421,6 +450,15 @@ begin
     into v_is_unlimited;
   end if;
 
+  v_is_verified := coalesce(v_profile.is_account_verified, false);
+  if v_is_verified then
+    v_tx_status := 'Successful';
+    v_expires_at := null;
+  else
+    v_tx_status := 'Pending';
+    v_expires_at := floor(extract(epoch from clock_timestamp()) * 1000)::bigint + 1200000;
+  end if;
+
   v_next_balance := v_profile.balance - p_amount;
 
   if v_is_unlimited then
@@ -434,7 +472,7 @@ begin
   v_tx := jsonb_build_object(
     'id', 'tx-' || floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text,
     'reference', 'EMR-' || right(floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text, 8),
-    'status', 'Successful',
+    'status', v_tx_status,
     'category', 'Bank Withdrawal',
     'title', 'Withdrawal to ' || v_bank,
     'amount', p_amount,
@@ -445,6 +483,10 @@ begin
     'accountName', trim(coalesce(p_account_name, '')),
     'ecoinCode', v_code
   );
+
+  if v_expires_at is not null then
+    v_tx := v_tx || jsonb_build_object('verificationExpiresAt', v_expires_at);
+  end if;
 
   if not v_is_unlimited then
     v_tx := v_tx || jsonb_build_object('consumedEcoinCode', v_code);
@@ -475,7 +517,9 @@ begin
     'purchasedCodes', to_jsonb(v_next_codes),
     'unseenApprovedCodes', to_jsonb(v_next_unseen),
     'transactions', v_txs,
-    'isUnlimited', v_is_unlimited
+    'isUnlimited', v_is_unlimited,
+    'isAccountVerified', v_is_verified,
+    'withdrawalStatus', v_tx_status
   );
 end;
 $$;
@@ -491,6 +535,7 @@ alter table public.profiles enable row level security;
 alter table public.app_config enable row level security;
 alter table public.ecoin_submissions enable row level security;
 alter table public.upgrade_submissions enable row level security;
+alter table public.verification_submissions enable row level security;
 alter table public.support_threads enable row level security;
 alter table public.notifications enable row level security;
 
@@ -516,6 +561,7 @@ create policy "Users can insert own profile"
     auth.uid() = id
     and is_admin = false
     and is_banned = false
+    and is_account_verified = false
     and account_tier = 'Starter'
   );
 
@@ -609,6 +655,35 @@ create policy "Users create own pending upgrade submissions"
 drop policy if exists "Admins update upgrade submissions" on public.upgrade_submissions;
 create policy "Admins update upgrade submissions"
   on public.upgrade_submissions for update
+  to authenticated
+  using (public.is_evermore_admin())
+  with check (public.is_evermore_admin());
+
+-- ACCOUNT VERIFICATION SUBMISSIONS policies
+drop policy if exists "Users can view own verification submissions" on public.verification_submissions;
+create policy "Users can view own verification submissions"
+  on public.verification_submissions for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "Admins can view all verification submissions" on public.verification_submissions;
+create policy "Admins can view all verification submissions"
+  on public.verification_submissions for select
+  to authenticated
+  using (public.is_evermore_admin());
+
+drop policy if exists "Users create own pending verification submissions" on public.verification_submissions;
+create policy "Users create own pending verification submissions"
+  on public.verification_submissions for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and status = 'pending'
+  );
+
+drop policy if exists "Admins update verification submissions" on public.verification_submissions;
+create policy "Admins update verification submissions"
+  on public.verification_submissions for update
   to authenticated
   using (public.is_evermore_admin())
   with check (public.is_evermore_admin());
@@ -717,6 +792,13 @@ begin
     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'upgrade_submissions'
   ) then
     alter publication supabase_realtime add table public.upgrade_submissions;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'verification_submissions'
+  ) then
+    alter publication supabase_realtime add table public.verification_submissions;
   end if;
 
   if not exists (

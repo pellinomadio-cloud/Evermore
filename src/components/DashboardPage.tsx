@@ -61,9 +61,11 @@ import { UserAccount } from './AuthPage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { CompanyPaymentView } from './CompanyPaymentView';
 import {
+  ACCOUNT_VERIFICATION_FEE,
   AccountTier,
   addEcoinSubmission,
   addUpgradeSubmission,
+  addVerificationSubmission,
   AppNotification,
   CommunityLinks,
   CompanyBankDetails,
@@ -85,6 +87,8 @@ import {
   getUpgradeSubmissionById,
   getUserPendingEcoinSubmission,
   getUserPendingUpgradeSubmission,
+  getUserPendingVerificationSubmission,
+  getVerificationSubmissionById,
   isUnlimitedEcoinCode,
   loadCachedWallet,
   loadConsumedSingleUseEcoins,
@@ -100,6 +104,7 @@ import {
   subscribeUserNotifications,
   subscribeUserPendingEcoinSubmission,
   subscribeUserPendingUpgradeSubmission,
+  subscribeUserPendingVerificationSubmission,
   subscribeUserSupportThread,
   subscribeUserUnlimitedEcoinCodes,
   subscribeUserWallet,
@@ -108,6 +113,8 @@ import {
   updateUserWallet,
   UpgradeSubmission,
   UpgradeTier,
+  VERIFICATION_WINDOW_MS,
+  VerificationSubmission,
   verifyAdminAccessKey,
 } from '../utils/evermoreStore';
 
@@ -236,6 +243,7 @@ type SubPageType =
   | 'support'
   | 'upgrade'
   | 'upgrade_payment'
+  | 'verify_account'
   | 'watch_earn'
   | 'history'
   | 'invite'
@@ -499,6 +507,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [accountTier, setAccountTier] = useState<AccountTier>(
     initialCachedWallet?.accountTier ?? 'Starter'
   );
+  const [isAccountVerified, setIsAccountVerified] = useState<boolean>(
+    Boolean(initialCachedWallet?.isAccountVerified)
+  );
   const [activeWatchVideo, setActiveWatchVideo] = useState<{
     id: string;
     title: string;
@@ -516,6 +527,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     note?: string;
     transaction: TransactionEntry;
   } | null>(null);
+  const [transferProcessingPopup, setTransferProcessingPopup] = useState<{
+    amount: number;
+    recipientLabel: string;
+    recipientDetail: string;
+    ecoinCode: string;
+    isUnlimited: boolean;
+    expiresAt: number;
+    transaction: TransactionEntry;
+  } | null>(null);
+  const [verificationNow, setVerificationNow] = useState<number>(() => Date.now());
+  const processingExpiredIdsRef = useRef<Set<string>>(new Set());
 
   // Daily Block Mining State (persisted per user/day across reloads)
   const blocksMinedStorageKey = `evermore_blocks_mined_${user.uid}_${getLocalDateKey()}`;
@@ -649,6 +671,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     'idle' | 'pending' | 'approved' | 'declined'
   >('idle');
 
+  // Account Verification Payment (₦12,600) & Approval State
+  const [isLoadingVerificationPayment, setIsLoadingVerificationPayment] = useState(false);
+  const [verificationProofFile, setVerificationProofFile] = useState<string | null>(null);
+  const [verificationProofPreview, setVerificationProofPreview] = useState<string | undefined>(
+    undefined
+  );
+  const [verificationProofLocalUrl, setVerificationProofLocalUrl] = useState<string | null>(null);
+  const [verificationProofMeta, setVerificationProofMeta] = useState<{
+    size: number;
+    isPdf: boolean;
+  } | null>(null);
+  const verificationFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeVerificationSubId, setActiveVerificationSubId] = useState<string | null>(null);
+  const [verificationApprovalStatus, setVerificationApprovalStatus] = useState<
+    'idle' | 'pending' | 'approved' | 'declined'
+  >('idle');
+  const [pendingVerificationSub, setPendingVerificationSub] =
+    useState<VerificationSubmission | null>(null);
+
   useEffect(() => {
     return () => {
       if (paymentProofLocalUrl) URL.revokeObjectURL(paymentProofLocalUrl);
@@ -660,6 +701,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       if (upgradeProofLocalUrl) URL.revokeObjectURL(upgradeProofLocalUrl);
     };
   }, [upgradeProofLocalUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (verificationProofLocalUrl) URL.revokeObjectURL(verificationProofLocalUrl);
+    };
+  }, [verificationProofLocalUrl]);
 
   // Pending upload locks, ban status, and online connectivity state
   const [pendingEcoinSub, setPendingEcoinSub] = useState<EcoinSubmission | null>(null);
@@ -749,6 +796,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setTransactions(wallet.transactions);
       setWatchedVideoIds(wallet.watchedVideoIds);
       setAccountTier(wallet.accountTier);
+      setIsAccountVerified(Boolean(wallet.isAccountVerified));
       setIsBanned(Boolean(wallet.isBanned));
       setBannedReason(wallet.bannedReason ?? null);
       saveCachedWallet(wallet);
@@ -778,6 +826,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         setSelectedUpgradePlan({ tier: pending.tier, fee: pending.amount });
       }
     });
+
+    const unsubPendingVerification = subscribeUserPendingVerificationSubmission(
+      user.uid,
+      (pending) => {
+        setPendingVerificationSub(pending);
+        if (pending) {
+          setActiveVerificationSubId(pending.id);
+          setVerificationProofFile(pending.receiptName);
+          setVerificationApprovalStatus('pending');
+        }
+      }
+    );
 
     const unsubBank = subscribeCompanyBankDetails((details) => {
       setCompanyBank(details);
@@ -809,6 +869,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       unsubWallet();
       unsubPendingEcoin();
       unsubPendingUpgrade();
+      unsubPendingVerification();
       unsubBank();
       unsubPrices();
       unsubLinks();
@@ -900,6 +961,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     transactions?: TransactionEntry[];
     watchedVideoIds?: string[];
     accountTier?: AccountTier;
+    isAccountVerified?: boolean;
   }) => {
     const nextBalance = overrides.balance ?? balance;
     saveCachedWallet({
@@ -921,6 +983,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       referredBy: null,
       isBanned,
       bannedReason,
+      isAccountVerified:
+        overrides.isAccountVerified !== undefined
+          ? overrides.isAccountVerified
+          : isAccountVerified,
       createdAt: user.createdAt,
     });
     saveCachedSession({
@@ -997,17 +1063,132 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const isOnlineOnlyPage = (p: SubPageType) =>
-    p === 'ecoin' || p === 'ecoin_payment' || p === 'upgrade' || p === 'upgrade_payment';
+    p === 'ecoin' ||
+    p === 'ecoin_payment' ||
+    p === 'upgrade' ||
+    p === 'upgrade_payment' ||
+    p === 'verify_account';
 
-  // Kick user back to Dashboard home if connection drops while on Ecoin or Upgrade pages
+  // Kick user back to Dashboard home if connection drops while on Ecoin, Upgrade, or Verification pages
   useEffect(() => {
     if (!isOnline && isOnlineOnlyPage(subPage)) {
       setSubPage('home');
-      setToastMessage('You are offline. Ecoin and Upgrade pages require an internet connection.');
+      setToastMessage('You are offline. Payment and Verification pages require an internet connection.');
     }
   }, [isOnline, subPage]);
 
-  // Auto-refresh Ecoin / Upgrade status if admin approves or declines while user is on the waiting screen
+  // Keep open Transaction Receipt modal synced live if admin approves or a pending withdrawal updates
+  useEffect(() => {
+    if (!selectedReceiptTx) return;
+    const updated = transactions.find((item) => item.id === selectedReceiptTx.id);
+    if (
+      updated &&
+      (updated.status !== selectedReceiptTx.status ||
+        updated.failureReason !== selectedReceiptTx.failureReason)
+    ) {
+      setSelectedReceiptTx(updated);
+    }
+  }, [transactions, selectedReceiptTx]);
+
+  // Live 1-second timer for pending withdrawal verification countdowns
+  const pendingVerificationWithdrawals = transactions.filter(
+    (tx) => tx.status === 'Pending' && typeof tx.verificationExpiresAt === 'number'
+  );
+  const hasActivePendingWithdrawals =
+    pendingVerificationWithdrawals.length > 0 || Boolean(transferProcessingPopup);
+
+  useEffect(() => {
+    if (!hasActivePendingWithdrawals) return;
+    setVerificationNow(Date.now());
+    const id = window.setInterval(() => {
+      setVerificationNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasActivePendingWithdrawals]);
+
+  // Automatically fail & refund pending withdrawals if 20-minute verification window expires
+  // (Single-use Ecoin code stays permanently consumed/gone; pauses while an uploaded receipt awaits admin review)
+  useEffect(() => {
+    if (isAccountVerified) return;
+    if (pendingVerificationSub || verificationApprovalStatus === 'pending') return;
+
+    const expired = transactions.filter(
+      (tx) =>
+        tx.status === 'Pending' &&
+        typeof tx.verificationExpiresAt === 'number' &&
+        verificationNow >= tx.verificationExpiresAt &&
+        !processingExpiredIdsRef.current.has(tx.id)
+    );
+    if (expired.length === 0) return;
+
+    const expiredIds = new Set(expired.map((tx) => tx.id));
+    expired.forEach((tx) => processingExpiredIdsRef.current.add(tx.id));
+
+    const refundTotal = expired.reduce((sum, tx) => sum + tx.amount, 0);
+    const refundEntries: TransactionEntry[] = expired.map((tx) =>
+      createTransactionEntry('Withdrawal Refund (Verification Expired)', tx.amount, 'credit', {
+        category: 'Withdrawal Refund',
+        status: 'Successful',
+        bankName: tx.bankName,
+        accountNumber: tx.accountNumber,
+        accountName: tx.accountName,
+      })
+    );
+
+    const updatedExisting: TransactionEntry[] = transactions.map((tx) => {
+      if (!expiredIds.has(tx.id)) return tx;
+      const { verificationExpiresAt: _dropExpiry, ...rest } = tx;
+      return {
+        ...rest,
+        status: 'Failed' as const,
+        failureReason:
+          'Account verification was not completed within 20 minutes. Amount has been refunded to your balance; the Ecoin code used is gone.',
+      };
+    });
+
+    const nextTransactions = [...refundEntries, ...updatedExisting].slice(0, 50);
+    const nextBalance = balance + refundTotal;
+
+    setBalance(nextBalance);
+    setTransactions(nextTransactions);
+    persistLocalWalletSnapshot({
+      balance: nextBalance,
+      transactions: nextTransactions,
+    });
+
+    if (
+      transferProcessingPopup &&
+      expiredIds.has(transferProcessingPopup.transaction.id)
+    ) {
+      setTransferProcessingPopup(null);
+    }
+
+    showToast(
+      `Verification expired (20 mins). Withdrawal failed, ₦${refundTotal.toLocaleString('en-NG')} refunded to your balance, and the Ecoin code used is gone.`
+    );
+
+    void updateUserWallet(
+      user.uid,
+      {
+        balance: nextBalance,
+        transactions: nextTransactions,
+      },
+      walletFallbackProfile
+    ).catch(() => {
+      // Local cache already preserved; will sync on next update
+    });
+  }, [
+    verificationNow,
+    transactions,
+    isAccountVerified,
+    pendingVerificationSub,
+    verificationApprovalStatus,
+    balance,
+    transferProcessingPopup,
+    user.uid,
+  ]);
+
+  // Auto-refresh Ecoin / Upgrade / Verification status if admin approves or declines while user is on the waiting screen
   useEffect(() => {
     if (
       subPage === 'ecoin_payment' &&
@@ -1045,6 +1226,35 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       });
     }
   }, [subPage, upgradeApprovalStatus, pendingUpgradeSub, activeUpgradeSubId]);
+
+  useEffect(() => {
+    if (subPage === 'verify_account' && isAccountVerified && verificationApprovalStatus !== 'approved') {
+      setVerificationApprovalStatus('approved');
+      return;
+    }
+    if (
+      subPage === 'verify_account' &&
+      verificationApprovalStatus === 'pending' &&
+      !pendingVerificationSub &&
+      activeVerificationSubId
+    ) {
+      void getVerificationSubmissionById(activeVerificationSubId).then((match) => {
+        if (!match) return;
+        if (match.status === 'approved') {
+          setIsAccountVerified(true);
+          setVerificationApprovalStatus('approved');
+        } else if (match.status === 'declined') {
+          setVerificationApprovalStatus('declined');
+        }
+      });
+    }
+  }, [
+    subPage,
+    isAccountVerified,
+    verificationApprovalStatus,
+    pendingVerificationSub,
+    activeVerificationSubId,
+  ]);
 
   const navigateTo = (page: SubPageType) => {
     if (!isOnlineRef.current && isOnlineOnlyPage(page)) {
@@ -1791,6 +2001,150 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  // ==================== ACCOUNT VERIFICATION (₦12,600) HANDLERS ====================
+  const handleOpenVerifyAccount = () => {
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to verify your account.');
+      return;
+    }
+    setTransferProcessingPopup(null);
+    setSelectedReceiptTx(null);
+
+    if (isAccountVerified) {
+      setVerificationApprovalStatus('approved');
+      setIsLoadingVerificationPayment(false);
+      navigateTo('verify_account');
+      return;
+    }
+
+    if (pendingVerificationSub) {
+      setActiveVerificationSubId(pendingVerificationSub.id);
+      setVerificationProofFile(pendingVerificationSub.receiptName);
+      setVerificationApprovalStatus('pending');
+      setIsLoadingVerificationPayment(false);
+      navigateTo('verify_account');
+      return;
+    }
+
+    setIsLoadingVerificationPayment(true);
+    setVerificationProofFile(null);
+    setVerificationProofPreview(undefined);
+    setVerificationProofLocalUrl(null);
+    setVerificationProofMeta(null);
+    if (verificationFileInputRef.current) verificationFileInputRef.current.value = '';
+    setActiveVerificationSubId(null);
+    setVerificationApprovalStatus('idle');
+    navigateTo('verify_account');
+    void getCompanyBankDetails().then((details) => setCompanyBank(details));
+    setTimeout(() => {
+      setIsLoadingVerificationPayment(false);
+    }, 900);
+  };
+
+  const handleClearVerificationProof = () => {
+    setVerificationProofFile(null);
+    setVerificationProofPreview(undefined);
+    setVerificationProofLocalUrl(null);
+    setVerificationProofMeta(null);
+    if (verificationFileInputRef.current) {
+      verificationFileInputRef.current.value = '';
+    }
+  };
+
+  const handleVerificationProofChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const isImage = file.type.startsWith('image/');
+      const isPdf =
+        file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      setVerificationProofFile(file.name);
+      setVerificationProofMeta({ size: file.size, isPdf });
+      setVerificationProofLocalUrl(isImage ? URL.createObjectURL(file) : null);
+      setVerificationProofPreview(undefined);
+      const compressed = await compressReceiptFile(file);
+      setVerificationProofPreview(compressed);
+    }
+  };
+
+  const handleSubmitVerificationForApproval = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnlineRef.current) {
+      showToast('You are offline. Connect to the internet to submit verification payment.');
+      return;
+    }
+    const existingPending =
+      pendingVerificationSub || (await getUserPendingVerificationSubmission(user.uid));
+    if (existingPending) {
+      setPendingVerificationSub(existingPending);
+      setActiveVerificationSubId(existingPending.id);
+      setVerificationProofFile(existingPending.receiptName);
+      setVerificationApprovalStatus('pending');
+      showToast(
+        'You already have a pending verification receipt. Please wait for admin approval.'
+      );
+      return;
+    }
+    if (!verificationProofFile) {
+      showToast('Please upload your ₦12,600 transfer receipt first.');
+      return;
+    }
+
+    const submissionId = `ver-${Date.now()}`;
+    try {
+      await addVerificationSubmission({
+        id: submissionId,
+        userId: user.uid,
+        userName: user.name,
+        userEmail: user.email,
+        amount: ACCOUNT_VERIFICATION_FEE,
+        receiptName: verificationProofFile,
+        receiptPreviewUrl: verificationProofPreview,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+      setActiveVerificationSubId(submissionId);
+      setVerificationApprovalStatus('pending');
+      showToast(
+        'Verification receipt submitted! Once admin approves, your transfer will show Successful.'
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'VERIFICATION_TABLE_MISSING') {
+        showToast(
+          'Account verification database table is not set up yet. Ask admin to run the verification SQL in Supabase.'
+        );
+      } else {
+        showToast('Failed to submit verification receipt. Check your connection and try again.');
+      }
+    }
+  };
+
+  const handleCheckVerificationApproval = async () => {
+    if (isAccountVerified) {
+      setVerificationApprovalStatus('approved');
+      showToast('Your account is verified and your withdrawal is now Successful!');
+      return;
+    }
+    const targetId = activeVerificationSubId || pendingVerificationSub?.id;
+    if (!targetId) return;
+    try {
+      const match = await getVerificationSubmissionById(targetId);
+      if (!match) return;
+
+      if (match.status === 'approved') {
+        setIsAccountVerified(true);
+        setVerificationApprovalStatus('approved');
+        showToast('Verification approved! Your withdrawal now shows Successful in History.');
+      } else if (match.status === 'declined') {
+        setVerificationApprovalStatus('declined');
+        showToast('Verification receipt was declined. Please upload a clear transfer receipt.');
+      } else {
+        showToast('Still pending admin confirmation. Please check back shortly.');
+      }
+    } catch {
+      showToast('Could not check verification status right now.');
+    }
+  };
+
   const handleAccessKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isVerifyingAccessKey) return;
@@ -1933,12 +2287,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
 
     const nextBalance = balance - amountNum;
+    const verificationExpiresAt = isAccountVerified
+      ? undefined
+      : Date.now() + VERIFICATION_WINDOW_MS;
     const baseEntry = createTransactionEntry(`Withdrawal to ${withdrawBank}`, amountNum, 'debit', {
+      status: isAccountVerified ? 'Successful' : 'Pending',
       category: 'Bank Withdrawal',
       bankName: withdrawBank,
       accountNumber: cleanAcctNo,
       accountName: withdrawAccountName.trim(),
       ecoinCode: enteredCode,
+      ...(verificationExpiresAt ? { verificationExpiresAt } : {}),
     });
     const entry: TransactionEntry = isUnlimited
       ? baseEntry
@@ -1969,6 +2328,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       });
 
       const finalIsUnlimited = result.isUnlimited;
+      const resolvedVerified =
+        typeof result.isAccountVerified === 'boolean'
+          ? result.isAccountVerified
+          : isAccountVerified;
+      const isPendingVerification =
+        !resolvedVerified || result.withdrawalStatus === 'Pending';
+
       const finalPurchasedCodes = finalIsUnlimited
         ? result.purchasedCodes
         : result.purchasedCodes.filter((code) => code.trim().toUpperCase() !== enteredCode);
@@ -1981,44 +2347,84 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         setConsumedSingleUseCodes(updatedConsumed);
       }
 
+      const recipientFullName = withdrawAccountName.trim();
+      const computedExpiresAt =
+        result.transactions[0]?.verificationExpiresAt ||
+        verificationExpiresAt ||
+        Date.now() + VERIFICATION_WINDOW_MS;
+
+      let finalTransactions = result.transactions;
+      const topTx = finalTransactions[0];
+      if (isPendingVerification && topTx && topTx.status !== 'Pending') {
+        const patchedTop: TransactionEntry = {
+          ...topTx,
+          status: 'Pending',
+          verificationExpiresAt: computedExpiresAt,
+        };
+        finalTransactions = [patchedTop, ...finalTransactions.slice(1)];
+        void updateUserWallet(
+          user.uid,
+          { transactions: finalTransactions },
+          walletFallbackProfile
+        ).catch(() => {});
+      }
+
       setBalance(result.balance);
-      setTransactions(result.transactions);
+      setTransactions(finalTransactions);
       setPurchasedCodes(finalPurchasedCodes);
       setUnseenApprovedCodes(finalUnseenCodes);
 
       persistLocalWalletSnapshot({
         balance: result.balance,
-        transactions: result.transactions,
+        transactions: finalTransactions,
         purchasedCodes: finalPurchasedCodes,
         unseenApprovedCodes: finalUnseenCodes,
+        isAccountVerified: resolvedVerified,
       });
 
-      const recipientFullName = withdrawAccountName.trim();
       const completedTx: TransactionEntry = {
         ...entry,
-        ...(result.transactions[0] || {}),
-        bankName: result.transactions[0]?.bankName || withdrawBank,
-        accountNumber: result.transactions[0]?.accountNumber || cleanAcctNo,
-        accountName: result.transactions[0]?.accountName || recipientFullName,
-        ecoinCode: result.transactions[0]?.ecoinCode || enteredCode,
+        ...(finalTransactions[0] || {}),
+        status: isPendingVerification ? 'Pending' : 'Successful',
+        ...(isPendingVerification ? { verificationExpiresAt: computedExpiresAt } : {}),
+        bankName: finalTransactions[0]?.bankName || withdrawBank,
+        accountNumber: finalTransactions[0]?.accountNumber || cleanAcctNo,
+        accountName: finalTransactions[0]?.accountName || recipientFullName,
+        ecoinCode: finalTransactions[0]?.ecoinCode || enteredCode,
       };
 
-      setWithdrawSuccess(
-        finalIsUnlimited
-          ? `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Your VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited future withdrawals.`
-          : `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Single-use Ecoin ${enteredCode} has been redeemed — purchase a new Ecoin or VIP Unlimited for your next withdrawal.`
-      );
-      setTransferSuccessPopup({
-        heading: 'Transfer Successful',
-        subtitle: 'Your bank withdrawal was completed',
-        amount: amountNum,
-        recipientLabel: recipientFullName,
-        recipientDetail: `${withdrawBank} · ${cleanAcctNo}`,
-        note: finalIsUnlimited
-          ? `VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited withdrawals.`
-          : `Single-use Ecoin (${enteredCode}) has been redeemed.`,
-        transaction: completedTx,
-      });
+      if (isPendingVerification) {
+        setWithdrawSuccess(
+          `Transfer of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank}) is processing. Verify your account (₦${ACCOUNT_VERIFICATION_FEE.toLocaleString('en-NG')}) within 20 minutes to complete this withdrawal.`
+        );
+        setTransferProcessingPopup({
+          amount: amountNum,
+          recipientLabel: recipientFullName,
+          recipientDetail: `${withdrawBank} · ${cleanAcctNo}`,
+          ecoinCode: enteredCode,
+          isUnlimited: finalIsUnlimited,
+          expiresAt: computedExpiresAt,
+          transaction: completedTx,
+        });
+      } else {
+        setWithdrawSuccess(
+          finalIsUnlimited
+            ? `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Your VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited future withdrawals.`
+            : `Withdrawal of ₦${amountNum.toLocaleString('en-NG')} to ${recipientFullName} (${withdrawBank} - ${cleanAcctNo}) has been approved! Single-use Ecoin ${enteredCode} has been redeemed — purchase a new Ecoin or VIP Unlimited for your next withdrawal.`
+        );
+        setTransferSuccessPopup({
+          heading: 'Transfer Successful',
+          subtitle: 'Your bank withdrawal was completed',
+          amount: amountNum,
+          recipientLabel: recipientFullName,
+          recipientDetail: `${withdrawBank} · ${cleanAcctNo}`,
+          note: finalIsUnlimited
+            ? `VIP Unlimited Ecoin (${enteredCode}) remains active for unlimited withdrawals.`
+            : `Single-use Ecoin (${enteredCode}) has been redeemed.`,
+          transaction: completedTx,
+        });
+      }
+
       setWithdrawAccountNumber('');
       setWithdrawBank('');
       setWithdrawAccountName('');
@@ -2116,11 +2522,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const handleCopyReceiptDetails = (tx: TransactionEntry) => {
     const ref = getReceiptReference(tx);
     const category = inferTransactionCategory(tx);
-    const status = tx.status ?? 'Successful';
+    const rawStatus = tx.status ?? 'Successful';
+    const statusLabel = rawStatus === 'Pending' ? 'Transfer Processing' : rawStatus;
     const sign = tx.type === 'credit' ? '+' : '-';
     const lines = [
       'EVERMORE TRANSACTION RECEIPT',
-      `Status: ${status}`,
+      `Status: ${statusLabel}`,
       `Amount: ${sign}₦${tx.amount.toLocaleString('en-NG')}`,
       `Description: ${tx.title}`,
       `Category: ${category}`,
@@ -2136,6 +2543,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
     if (tx.network) lines.push(`Network: ${tx.network}`);
     if (tx.recipientPhone) lines.push(`Recipient Phone: ${tx.recipientPhone}`);
+    if (tx.failureReason) lines.push(`Reason: ${tx.failureReason}`);
 
     navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
     showToast(`Receipt details copied (${ref}).`);
@@ -2145,10 +2553,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     try {
       const ref = getReceiptReference(tx);
       const category = inferTransactionCategory(tx);
-      const status = tx.status ?? 'Successful';
+      const rawStatus = tx.status ?? 'Successful';
+      const statusLabel = rawStatus === 'Pending' ? 'Processing' : rawStatus;
       const isCredit = tx.type === 'credit';
       const rows: Array<[string, string]> = [
-        ['Status', status],
+        ['Status', statusLabel],
         ['Reference', ref],
         ['Transaction Type', isCredit ? 'Wallet Credit' : 'Wallet Debit'],
         ['Category', category],
@@ -2224,13 +2633,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       );
 
       // Status pill
-      ctx.fillStyle = '#ecfdf5';
+      ctx.fillStyle =
+        rawStatus === 'Pending'
+          ? '#fffbeb'
+          : rawStatus === 'Failed'
+          ? '#fef2f2'
+          : '#ecfdf5';
       ctx.beginPath();
-      ctx.roundRect(width / 2 - 74, pad + 222, 148, 32, 16);
+      ctx.roundRect(width / 2 - 84, pad + 222, 168, 32, 16);
       ctx.fill();
-      ctx.fillStyle = '#047857';
+      ctx.fillStyle =
+        rawStatus === 'Pending'
+          ? '#b45309'
+          : rawStatus === 'Failed'
+          ? '#b91c1c'
+          : '#047857';
       ctx.font = '700 14px system-ui, -apple-system, sans-serif';
-      ctx.fillText(`✓ ${status}`, width / 2, pad + 243);
+      const statusSymbol =
+        rawStatus === 'Pending' ? '• ' : rawStatus === 'Failed' ? '✕ ' : '✓ ';
+      ctx.fillText(`${statusSymbol}${statusLabel}`, width / 2, pad + 243);
 
       // Dashed divider
       ctx.strokeStyle = '#d8b4fe';
@@ -2470,6 +2891,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     support: 'Support Center',
     upgrade: 'Upgrade Account',
     upgrade_payment: 'Complete Upgrade Payment',
+    verify_account: 'Account Verification',
     watch_earn: 'Watch to Earn',
     history: 'Transaction History',
     invite: 'Invite Friends & Earn',
@@ -3280,6 +3702,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <div className="divide-y divide-purple-100/80 dark:divide-[#2a134f]">
                         {transactions.slice(0, 3).map((tx) => {
                           const isCredit = tx.type === 'credit';
+                          const isPending = tx.status === 'Pending';
+                          const isFailed = tx.status === 'Failed';
+                          const remainingSecs =
+                            isPending && tx.verificationExpiresAt
+                              ? Math.max(0, Math.ceil((tx.verificationExpiresAt - verificationNow) / 1000))
+                              : null;
                           return (
                             <button
                               key={tx.id}
@@ -3290,12 +3718,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <div
                                   className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                                    isCredit
+                                    isPending
+                                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+                                      : isFailed
+                                      ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400'
+                                      : isCredit
                                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
                                       : 'bg-purple-50 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
                                   }`}
                                 >
-                                  {isCredit ? (
+                                  {isPending ? (
+                                    <Clock className="w-4 h-4 stroke-[2.2]" />
+                                  ) : isFailed ? (
+                                    <XCircle className="w-4 h-4 stroke-[2.2]" />
+                                  ) : isCredit ? (
                                     <ArrowDownLeft className="w-4 h-4 stroke-[2.2]" />
                                   ) : (
                                     <ArrowUpRight className="w-4 h-4 stroke-[2.2]" />
@@ -3305,15 +3741,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                   <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
                                     {tx.title}
                                   </p>
-                                  <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
-                                    {tx.date} · Tap for receipt
+                                  <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                    <span>{tx.date}</span>
+                                    {isPending ? (
+                                      <span className="font-bold text-amber-600 dark:text-amber-400">
+                                        · Processing
+                                        {remainingSecs !== null && !pendingVerificationSub
+                                          ? ` (${formatCountdownMMSS(remainingSecs)})`
+                                          : ''}
+                                      </span>
+                                    ) : isFailed ? (
+                                      <span className="font-bold text-red-600 dark:text-red-400">
+                                        · Failed
+                                      </span>
+                                    ) : (
+                                      <span>· Tap for receipt</span>
+                                    )}
                                   </p>
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <p
                                   className={`font-mono-num text-xs sm:text-sm font-extrabold ${
-                                    isCredit
+                                    isFailed
+                                      ? 'text-red-600 dark:text-red-400 line-through opacity-80'
+                                      : isPending
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : isCredit
                                       ? 'text-emerald-600 dark:text-emerald-400'
                                       : 'text-[#1e1b4b] dark:text-purple-100'
                                   }`}
@@ -3420,6 +3874,42 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </p>
               </div>
             </div>
+
+            {!isAccountVerified && pendingVerificationWithdrawals.length > 0 && (() => {
+              const firstPending = pendingVerificationWithdrawals[0];
+              const secsLeft = firstPending.verificationExpiresAt
+                ? Math.max(0, Math.ceil((firstPending.verificationExpiresAt - verificationNow) / 1000))
+                : 0;
+              return (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/60 p-3.5 space-y-2.5 text-xs text-amber-950 dark:text-amber-100">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-extrabold">Transfer Processing — Verification Required</p>
+                        <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 mt-0.5 leading-relaxed">
+                          {pendingVerificationSub
+                            ? 'Your ₦12,600 verification receipt is under admin review. Once approved, your withdrawal will show Successful.'
+                            : 'Complete your ₦12,600 account verification before the 20-minute timer ends, or your withdrawal will fail (refunded to balance, and the used Ecoin code is gone).'}
+                        </p>
+                      </div>
+                    </div>
+                    {!pendingVerificationSub && (
+                      <span className="font-mono-num tabular-nums text-xs font-extrabold px-2 py-0.5 rounded-lg bg-amber-200/70 dark:bg-amber-900/60 text-amber-950 dark:text-amber-200 shrink-0">
+                        {formatCountdownMMSS(secsLeft)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenVerifyAccount}
+                    className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer transition-colors"
+                  >
+                    {pendingVerificationSub ? 'Check Verification Status' : 'Proceed to Verify (₦12,600)'}
+                  </button>
+                </div>
+              );
+            })()}
 
             {withdrawError && (
               <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 p-3.5 text-xs text-red-700 dark:text-red-300 space-y-2">
@@ -4238,6 +4728,103 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           />
         )}
 
+        {/* ==================== ACCOUNT VERIFICATION (₦12,600) PAYMENT PAGE ==================== */}
+        {subPage === 'verify_account' && isOnline && (
+          <div className="space-y-4">
+            {!isAccountVerified && verificationApprovalStatus !== 'approved' && (
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/60 p-4 space-y-2 text-xs text-amber-950 dark:text-amber-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-extrabold">
+                    <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>Complete Account Verification</span>
+                  </div>
+                  {pendingVerificationWithdrawals[0]?.verificationExpiresAt &&
+                    !pendingVerificationSub &&
+                    verificationApprovalStatus !== 'pending' && (
+                      <span className="font-mono-num tabular-nums font-extrabold px-2.5 py-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100">
+                        {formatCountdownMMSS(
+                          Math.max(
+                            0,
+                            Math.ceil(
+                              (pendingVerificationWithdrawals[0].verificationExpiresAt -
+                                verificationNow) /
+                                1000
+                            )
+                          )
+                        )}{' '}
+                        left
+                      </span>
+                    )}
+                </div>
+                <p className="text-[11.5px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                  {pendingVerificationSub || verificationApprovalStatus === 'pending'
+                    ? 'Your ₦12,600 verification receipt has been received and is awaiting admin approval. Once approved, your withdrawal will immediately show Successful in Transaction History.'
+                    : 'Pay ₦12,600 into the EverMore company account below and upload your transfer receipt to verify your account for withdrawals. If you fail to verify within 20 minutes, your pending withdrawal will show Failed, the amount will be refunded to your balance, and the Ecoin code you used will be gone.'}
+                </p>
+              </div>
+            )}
+
+            <CompanyPaymentView
+              planLabel="Account Verification"
+              planSubtext="One-Time Withdrawal Verification"
+              amount={ACCOUNT_VERIFICATION_FEE}
+              companyBank={companyBank}
+              isLoading={isLoadingVerificationPayment}
+              status={isAccountVerified ? 'approved' : verificationApprovalStatus}
+              hasPendingSubmission={Boolean(pendingVerificationSub) && !isAccountVerified}
+              pendingReceiptName={pendingVerificationSub?.receiptName}
+              pendingNote="Once admin approves your verification receipt, your pending withdrawal will automatically change to Successful in Transaction History."
+              fileInputRef={verificationFileInputRef}
+              proofFileName={verificationProofFile}
+              proofPreviewUrl={verificationProofPreview}
+              proofLocalUrl={verificationProofLocalUrl}
+              proofMeta={verificationProofMeta}
+              onFileChange={handleVerificationProofChange}
+              onClearProof={handleClearVerificationProof}
+              onSubmitPayment={handleSubmitVerificationForApproval}
+              onCheckApproval={handleCheckVerificationApproval}
+              onRetryDeclined={() => {
+                handleClearVerificationProof();
+                setVerificationApprovalStatus('idle');
+              }}
+              onCopyField={handleCopyPaymentField}
+              approvedContent={
+                <div className="text-center py-2 space-y-5">
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-base sm:text-lg font-bold text-[#1e1b4b] dark:text-white">
+                      Account Verified Successfully
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-[#c4b5fd] leading-relaxed">
+                      Your account is now verified for withdrawals. Your transfer now shows{' '}
+                      <strong className="text-emerald-600 dark:text-emerald-400">Successful</strong>{' '}
+                      in Transaction History.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('history')}
+                      className="min-h-[48px] py-3 px-4 rounded-xl border border-purple-200 dark:border-[#3b1c6e] text-[#7c3aed] dark:text-[#c084fc] hover:bg-purple-50 dark:hover:bg-[#220e42] font-semibold text-sm cursor-pointer transition-colors"
+                    >
+                      View History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('withdraw')}
+                      className="min-h-[48px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer transition-colors"
+                    >
+                      Withdraw Now
+                    </button>
+                  </div>
+                </div>
+              }
+            />
+          </div>
+        )}
+
         {/* ==================== WATCH TO EARN PAGE ==================== */}
         {subPage === 'watch_earn' && (
           <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
@@ -4352,6 +4939,40 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </span>
             </div>
 
+            {!isAccountVerified && pendingVerificationWithdrawals.length > 0 && (() => {
+              const firstPending = pendingVerificationWithdrawals[0];
+              const secsLeft = firstPending.verificationExpiresAt
+                ? Math.max(0, Math.ceil((firstPending.verificationExpiresAt - verificationNow) / 1000))
+                : 0;
+              return (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/60 p-3.5 space-y-2 text-xs text-amber-950 dark:text-amber-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold inline-flex items-center gap-1.5">
+                      <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <span>Withdrawal Pending Verification</span>
+                    </span>
+                    {!pendingVerificationSub && (
+                      <span className="font-mono-num tabular-nums font-extrabold text-amber-800 dark:text-amber-200">
+                        {formatCountdownMMSS(secsLeft)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                    {pendingVerificationSub
+                      ? 'Your ₦12,600 verification payment is awaiting admin approval. Once approved, your transfer will show Successful.'
+                      : 'Verify your account (₦12,600) before the 20-minute window expires, or the transfer will show Failed, refund to your balance, and your Ecoin code will be gone.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenVerifyAccount}
+                    className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer transition-colors"
+                  >
+                    {pendingVerificationSub ? 'Check Verification Status' : 'Proceed to Verify'}
+                  </button>
+                </div>
+              );
+            })()}
+
             {transactions.length === 0 ? (
               <div className="py-10 text-center space-y-1.5">
                 <History className="w-7 h-7 text-purple-300 mx-auto" />
@@ -4370,6 +4991,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="divide-y divide-purple-100 dark:divide-[#2a134f]">
                   {transactions.map((tx) => {
                     const isCredit = tx.type === 'credit';
+                    const isPending = tx.status === 'Pending';
+                    const isFailed = tx.status === 'Failed';
+                    const remainingSecs =
+                      isPending && tx.verificationExpiresAt
+                        ? Math.max(0, Math.ceil((tx.verificationExpiresAt - verificationNow) / 1000))
+                        : null;
                     return (
                       <button
                         key={tx.id}
@@ -4380,12 +5007,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                              isCredit
+                              isPending
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+                                : isFailed
+                                ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400'
+                                : isCredit
                                 ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
                                 : 'bg-purple-50 dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc]'
                             }`}
                           >
-                            {isCredit ? (
+                            {isPending ? (
+                              <Clock className="w-4 h-4 stroke-[2.2]" />
+                            ) : isFailed ? (
+                              <XCircle className="w-4 h-4 stroke-[2.2]" />
+                            ) : isCredit ? (
                               <ArrowDownLeft className="w-4 h-4 stroke-[2.2]" />
                             ) : (
                               <ArrowUpRight className="w-4 h-4 stroke-[2.2]" />
@@ -4395,15 +5030,35 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             <p className="font-bold text-[#1e1b4b] dark:text-white truncate">
                               {tx.title}
                             </p>
-                            <p className="text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
-                              {tx.date} · <span className="text-[#7c3aed] dark:text-[#c084fc] font-semibold">View receipt</span>
-                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 dark:text-[#b794f4] mt-0.5">
+                              <span>{tx.date}</span>
+                              {isPending ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold text-[10px]">
+                                  Processing
+                                  {remainingSecs !== null && !pendingVerificationSub
+                                    ? ` · ${formatCountdownMMSS(remainingSecs)}`
+                                    : ''}
+                                </span>
+                              ) : isFailed ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 font-bold text-[10px]">
+                                  Failed · Refunded
+                                </span>
+                              ) : (
+                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  · Successful
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span
                             className={`font-mono-num font-extrabold ${
-                              isCredit
+                              isFailed
+                                ? 'text-red-600 dark:text-red-400 line-through opacity-80'
+                                : isPending
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : isCredit
                                 ? 'text-emerald-600 dark:text-emerald-400'
                                 : 'text-red-600 dark:text-red-400'
                             }`}
@@ -5710,13 +6365,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 {/* Hero Amount & Status */}
                 <div className="px-5 pt-5 pb-4 text-center space-y-2">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>{status}</span>
-                  </div>
+                  {status === 'Pending' ? (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-300 text-[11px] font-extrabold">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Transfer Processing</span>
+                    </div>
+                  ) : status === 'Failed' ? (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-[11px] font-extrabold">
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Failed</span>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{status}</span>
+                    </div>
+                  )}
                   <p
                     className={`font-mono-num text-3xl font-extrabold tracking-tight ${
-                      isCredit
+                      status === 'Failed'
+                        ? 'text-red-600 dark:text-red-400'
+                        : status === 'Pending'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : isCredit
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : 'text-[#1e1b4b] dark:text-white'
                     }`}
@@ -5726,6 +6397,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <p className="text-xs font-bold text-slate-700 dark:text-purple-100">
                     {tx.title}
                   </p>
+                  {status === 'Pending' && (
+                    <div className="mt-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed text-left">
+                      {pendingVerificationSub
+                        ? 'Your ₦12,600 verification receipt is awaiting admin approval. Once approved, this transfer will show Successful.'
+                        : 'Verify your account (₦12,600) within 20 minutes to complete this withdrawal, otherwise it will fail, refund to your balance, and the Ecoin code used will be gone.'}
+                    </div>
+                  )}
+                  {status === 'Failed' && tx.failureReason && (
+                    <div className="mt-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 p-2.5 text-[11px] text-red-700 dark:text-red-300 leading-relaxed text-left">
+                      {tx.failureReason}
+                    </div>
+                  )}
                 </div>
 
                 {/* Perforated Divider */}
@@ -5841,6 +6524,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 {/* Action Footer */}
                 <div className="px-5 pb-5 pt-1 space-y-2">
+                  {status === 'Pending' && !isAccountVerified && (
+                    <button
+                      type="button"
+                      onClick={handleOpenVerifyAccount}
+                      className="w-full py-2.5 px-4 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {pendingVerificationSub
+                          ? 'Check Verification Status'
+                          : 'Proceed to Verify (₦12,600)'}
+                      </span>
+                    </button>
+                  )}
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
@@ -5972,6 +6669,130 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* Transfer Processing & Account Verification Required Modal */}
+      <AnimatePresence>
+        {transferProcessingPopup && (() => {
+          const secsLeft = Math.max(
+            0,
+            Math.ceil((transferProcessingPopup.expiresAt - verificationNow) / 1000)
+          );
+          return (
+            <motion.div
+              key="transfer-processing-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setTransferProcessingPopup(null)}
+              className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+            >
+              <motion.div
+                key="transfer-processing-card"
+                initial={{ opacity: 0, scale: 0.92, y: 18 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#17092e] border border-amber-200 dark:border-amber-800/70 shadow-2xl overflow-hidden my-auto"
+              >
+                {/* Processing Amber Header */}
+                <div className="bg-gradient-to-br from-amber-500 via-amber-600 to-orange-600 px-6 pt-6 pb-5 text-center text-white space-y-2.5">
+                  <motion.div
+                    initial={{ scale: 0.6, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ delay: 0.05, type: 'spring', stiffness: 300, damping: 20 }}
+                    className="w-15 h-15 rounded-full bg-white text-amber-600 shadow-lg flex items-center justify-center mx-auto"
+                  >
+                    <Clock className="w-8 h-8 stroke-[2.4]" />
+                  </motion.div>
+
+                  <div className="space-y-0.5">
+                    <h3 className="text-xl font-extrabold tracking-tight">
+                      Transfer Processing
+                    </h3>
+                    <p className="text-xs font-medium text-amber-50/95">
+                      Account verification required to complete withdrawal
+                    </p>
+                  </div>
+
+                  <p className="font-mono-num tabular-nums text-3xl font-extrabold tracking-tight">
+                    ₦{transferProcessingPopup.amount.toLocaleString('en-NG')}
+                  </p>
+
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/20 text-white text-xs font-bold">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Time remaining:</span>
+                    <span className="font-mono-num tabular-nums font-extrabold">
+                      {formatCountdownMMSS(secsLeft)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Details + 20-Minute Warning + Proceed to Verify */}
+                <div className="p-5 space-y-4">
+                  <div className="rounded-2xl bg-slate-50 dark:bg-[#110622] border border-slate-200/80 dark:border-[#31175c] divide-y divide-slate-200/70 dark:divide-[#2a134f] text-xs">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Recipient</span>
+                      <span className="font-bold text-[#1e1b4b] dark:text-white text-right truncate max-w-[190px]">
+                        {transferProcessingPopup.recipientLabel}
+                      </span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Bank Details</span>
+                      <span className="font-semibold text-slate-700 dark:text-purple-100 text-right truncate max-w-[190px]">
+                        {transferProcessingPopup.recipientDetail}
+                      </span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-slate-500 dark:text-[#b794f4]">Verification Fee</span>
+                      <span className="font-mono-num font-extrabold text-amber-700 dark:text-amber-300">
+                        ₦{ACCOUNT_VERIFICATION_FEE.toLocaleString('en-NG')} (One-Time)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-red-50/90 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 p-3.5 space-y-1.5 text-xs text-red-900 dark:text-red-200">
+                    <p className="font-extrabold flex items-center gap-1.5 text-red-700 dark:text-red-300">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>Important 20-Minute Notice</span>
+                    </p>
+                    <p className="text-[11.5px] leading-relaxed">
+                      You need to verify your account to start making withdrawals. If you fail to
+                      complete verification within <strong>20 minutes</strong>, this withdrawal
+                      will show <strong>Failed</strong>, the amount will be{' '}
+                      <strong>refunded to your balance</strong>, and{' '}
+                      <strong>
+                        {transferProcessingPopup.isUnlimited
+                          ? 'your withdrawal request will be cancelled'
+                          : `the Ecoin code you used (${transferProcessingPopup.ecoinCode}) is gone`}
+                      </strong>
+                      .
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenVerifyAccount}
+                      className="w-full min-h-[48px] py-3 px-5 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] active:scale-[0.99] text-white font-bold text-sm shadow-[0_6px_16px_rgba(124,58,237,0.3)] inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Proceed to Verify</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTransferProcessingPopup(null)}
+                      className="w-full py-2 rounded-xl text-slate-500 dark:text-[#b794f4] hover:text-[#1e1b4b] dark:hover:text-white font-semibold text-xs cursor-pointer transition-colors"
+                    >
+                      Close for Now
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Compact Floating Purple Chat Button */}

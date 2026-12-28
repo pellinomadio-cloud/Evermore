@@ -18,6 +18,8 @@ export interface TransactionEntry {
   ecoinCode?: string;
   recipientPhone?: string;
   network?: string;
+  verificationExpiresAt?: number;
+  failureReason?: string;
 }
 
 const USED_ECOIN_CACHE_PREFIX = 'evermore_used_single_ecoins_v1_';
@@ -150,6 +152,7 @@ export interface UserWalletData {
   referredBy: string | null;
   isBanned?: boolean;
   bannedReason?: string | null;
+  isAccountVerified?: boolean;
   isAdmin?: boolean;
   createdAt: string;
 }
@@ -200,6 +203,18 @@ export interface UpgradeSubmission {
   createdAt: string;
 }
 
+export interface VerificationSubmission {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  amount: number;
+  receiptName: string;
+  receiptPreviewUrl?: string;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: string;
+}
+
 export interface RegisteredUserAmount {
   id: string;
   name: string;
@@ -208,6 +223,7 @@ export interface RegisteredUserAmount {
   accountTier?: string;
   balance: number;
   isBanned?: boolean;
+  isAccountVerified?: boolean;
 }
 
 export interface AppNotification {
@@ -257,6 +273,8 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
 
 export const REFERRAL_REWARD_AMOUNT = 3500;
 export const EARNING_UPGRADE_CAP = 600800;
+export const ACCOUNT_VERIFICATION_FEE = 12600;
+export const VERIFICATION_WINDOW_MS = 20 * 60 * 1000;
 
 let channelCounter = 0;
 function nextChannelName(prefix: string): string {
@@ -314,6 +332,17 @@ function toTransactions(value: unknown): TransactionEntry[] {
         : {}),
       ...(typeof item.network === 'string' && item.network.trim()
         ? { network: item.network.trim() }
+        : {}),
+      ...(typeof item.verificationExpiresAt === 'number' &&
+      Number.isFinite(item.verificationExpiresAt)
+        ? { verificationExpiresAt: item.verificationExpiresAt }
+        : typeof item.verificationExpiresAt === 'string' &&
+          Number.isFinite(Number(item.verificationExpiresAt)) &&
+          Number(item.verificationExpiresAt) > 0
+        ? { verificationExpiresAt: Number(item.verificationExpiresAt) }
+        : {}),
+      ...(typeof item.failureReason === 'string' && item.failureReason.trim()
+        ? { failureReason: item.failureReason.trim() }
         : {}),
     }));
 }
@@ -488,6 +517,7 @@ export function loadCachedWallet(uid: string): UserWalletData | null {
       referredBy: typeof parsed.referredBy === 'string' ? parsed.referredBy : null,
       isBanned: Boolean(parsed.isBanned),
       bannedReason: typeof parsed.bannedReason === 'string' ? parsed.bannedReason : null,
+      isAccountVerified: Boolean(parsed.isAccountVerified),
       isAdmin: Boolean(parsed.isAdmin),
       createdAt:
         typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
@@ -606,6 +636,7 @@ function mapProfileRow(row: Record<string, unknown>, fallbackName = 'User', fall
     referredBy: typeof row.referred_by === 'string' ? row.referred_by : null,
     isBanned: Boolean(row.is_banned),
     bannedReason: typeof row.banned_reason === 'string' ? row.banned_reason : null,
+    isAccountVerified: Boolean(row.is_account_verified),
     isAdmin: Boolean(row.is_admin),
     createdAt:
       typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
@@ -642,6 +673,26 @@ function mapUpgradeSubmissionRow(row: Record<string, unknown>): UpgradeSubmissio
     userEmail: typeof row.user_email === 'string' ? row.user_email : '',
     tier: parseUpgradeTier(row.tier),
     amount: toSafeNumber(row.amount, 0),
+    receiptName: typeof row.receipt_name === 'string' ? row.receipt_name : 'receipt',
+    receiptPreviewUrl:
+      typeof row.receipt_preview_url === 'string' ? row.receipt_preview_url : undefined,
+    status,
+    createdAt:
+      typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  };
+}
+
+function mapVerificationSubmissionRow(
+  row: Record<string, unknown>
+): VerificationSubmission {
+  const status =
+    row.status === 'approved' || row.status === 'declined' ? row.status : 'pending';
+  return {
+    id: String(row.id || ''),
+    userId: String(row.user_id || ''),
+    userName: typeof row.user_name === 'string' ? row.user_name : 'User',
+    userEmail: typeof row.user_email === 'string' ? row.user_email : '',
+    amount: toSafeNumber(row.amount, ACCOUNT_VERIFICATION_FEE),
     receiptName: typeof row.receipt_name === 'string' ? row.receipt_name : 'receipt',
     receiptPreviewUrl:
       typeof row.receipt_preview_url === 'string' ? row.receipt_preview_url : undefined,
@@ -730,6 +781,7 @@ export async function ensureUserWallet(
       referredBy: null,
       isBanned: false,
       bannedReason: null,
+      isAccountVerified: false,
       isAdmin: false,
       createdAt: new Date().toISOString(),
     };
@@ -1100,6 +1152,7 @@ export async function updateUserWallet(
         updates.bannedReason !== undefined
           ? updates.bannedReason
           : cached?.bannedReason ?? null,
+      isAccountVerified: updates.isAccountVerified ?? cached?.isAccountVerified ?? false,
       isAdmin: cached?.isAdmin ?? false,
       createdAt:
         cached?.createdAt ?? fallbackProfile?.createdAt ?? new Date().toISOString(),
@@ -1633,6 +1686,8 @@ export async function processWithdrawalWithEcoin(params: {
   unseenApprovedCodes: string[];
   transactions: TransactionEntry[];
   isUnlimited: boolean;
+  isAccountVerified?: boolean;
+  withdrawalStatus?: 'Pending' | 'Successful';
 }> {
   const normalizedCode = params.ecoinCode.trim().toUpperCase();
 
@@ -1647,12 +1702,18 @@ export async function processWithdrawalWithEcoin(params: {
 
   if (!rpcError && rpcData && typeof rpcData === 'object') {
     const row = rpcData as Record<string, unknown>;
+    const rawStatus = row.withdrawalStatus;
+    const withdrawalStatus =
+      rawStatus === 'Pending' || rawStatus === 'Successful' ? rawStatus : undefined;
     return {
       balance: toSafeNumber(row.balance, params.nextBalance),
       purchasedCodes: toStringArray(row.purchasedCodes),
       unseenApprovedCodes: toStringArray(row.unseenApprovedCodes),
       transactions: toTransactions(row.transactions),
       isUnlimited: Boolean(row.isUnlimited),
+      isAccountVerified:
+        typeof row.isAccountVerified === 'boolean' ? row.isAccountVerified : undefined,
+      withdrawalStatus,
     };
   }
 
@@ -1701,12 +1762,14 @@ export async function processWithdrawalWithEcoin(params: {
     }
   }
 
+  const fallbackStatus = params.nextTransactions[0]?.status === 'Pending' ? 'Pending' : 'Successful';
   return {
     balance: params.nextBalance,
     purchasedCodes: params.nextPurchasedCodes,
     unseenApprovedCodes: params.nextUnseenApprovedCodes,
     transactions: params.nextTransactions,
     isUnlimited: params.isUnlimited,
+    withdrawalStatus: fallbackStatus,
   };
 }
 
@@ -1939,6 +2002,219 @@ export async function declineUpgradeSubmission(submissionId: string): Promise<vo
   }
 }
 
+// ==================== ACCOUNT VERIFICATION SUBMISSIONS (₦12,600) ====================
+
+export async function addVerificationSubmission(
+  submission: VerificationSubmission
+): Promise<void> {
+  const { error } = await supabase.from('verification_submissions').insert({
+    id: submission.id,
+    user_id: submission.userId,
+    user_name: submission.userName,
+    user_email: submission.userEmail,
+    amount: submission.amount,
+    receipt_name: submission.receiptName,
+    receipt_preview_url: submission.receiptPreviewUrl ?? null,
+    status: 'pending',
+    created_at: submission.createdAt,
+  });
+
+  if (error) {
+    if (isSupabaseSchemaMissingError(error)) {
+      throw new Error('VERIFICATION_TABLE_MISSING');
+    }
+    throw formatSupabaseError(error, 'Failed to submit verification payment receipt.');
+  }
+}
+
+export async function getVerificationSubmissionById(
+  submissionId: string
+): Promise<VerificationSubmission | null> {
+  const { data, error } = await supabase
+    .from('verification_submissions')
+    .select('*')
+    .eq('id', submissionId)
+    .maybeSingle();
+
+  if (error) {
+    if (isSupabaseSchemaMissingError(error)) return null;
+    throw formatSupabaseError(error, 'Failed to check verification submission status.');
+  }
+  return data ? mapVerificationSubmissionRow(data as Record<string, unknown>) : null;
+}
+
+export function subscribeVerificationSubmissions(
+  onData: (items: VerificationSubmission[], meta?: { tableMissing: boolean }) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const { data, error } = await supabase
+      .from('verification_submissions')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (!active) return;
+    if (error) {
+      if (isSupabaseSchemaMissingError(error)) {
+        onData([], { tableMissing: true });
+      }
+      return;
+    }
+    onData(
+      (data || []).map((row) => mapVerificationSubmissionRow(row as Record<string, unknown>)),
+      { tableMissing: false }
+    );
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName('verification-submissions-all'))
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'verification_submissions' },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function getUserPendingVerificationSubmission(
+  userId: string
+): Promise<VerificationSubmission | null> {
+  try {
+    const { data, error } = await supabase
+      .from('verification_submissions')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapVerificationSubmissionRow(data as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeUserPendingVerificationSubmission(
+  userId: string,
+  onData: (pending: VerificationSubmission | null) => void
+): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    const pending = await getUserPendingVerificationSubmission(userId);
+    if (active) onData(pending);
+  };
+
+  void load();
+
+  const channel = supabase
+    .channel(nextChannelName(`verification-pending-${userId}`))
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'verification_submissions',
+        filter: `user_id=eq.${userId}`,
+      },
+      () => {
+        if (active) void load();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function approveVerificationSubmission(
+  submission: VerificationSubmission
+): Promise<{ updatedWithdrawalsCount: number }> {
+  const { error: subErr } = await supabase
+    .from('verification_submissions')
+    .update({ status: 'approved' })
+    .eq('id', submission.id);
+
+  if (subErr) {
+    throw formatSupabaseError(subErr, 'Failed to approve account verification.');
+  }
+
+  let updatedWithdrawalsCount = 0;
+
+  if (submission.userId) {
+    const { data: profile, error: fetchErr } = await supabase
+      .from('profiles')
+      .select('transactions')
+      .eq('id', submission.userId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw formatSupabaseError(
+        fetchErr,
+        'Approved verification, but failed to load user transactions.'
+      );
+    }
+
+    const existingTransactions = toTransactions(
+      (profile as Record<string, unknown> | null)?.transactions
+    );
+
+    const nextTransactions = existingTransactions.map((tx) => {
+      if (tx.status === 'Pending') {
+        updatedWithdrawalsCount += 1;
+        const { verificationExpiresAt: _dropExpiry, failureReason: _dropReason, ...rest } = tx;
+        return {
+          ...rest,
+          status: 'Successful' as const,
+        };
+      }
+      return tx;
+    });
+
+    const { error: profileErr } = await supabase
+      .from('profiles')
+      .update({
+        is_account_verified: true,
+        transactions: nextTransactions,
+      })
+      .eq('id', submission.userId);
+
+    if (profileErr) {
+      throw formatSupabaseError(
+        profileErr,
+        'Approved verification, but failed to mark account verified in profiles.'
+      );
+    }
+  }
+
+  return { updatedWithdrawalsCount };
+}
+
+export async function declineVerificationSubmission(
+  submissionId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('verification_submissions')
+    .update({ status: 'declined' })
+    .eq('id', submissionId);
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to decline verification submission.');
+  }
+}
+
 // ==================== REGISTERED USER AMOUNTS (ADMIN VIEW) ====================
 
 export async function getRegisteredUserAmounts(): Promise<{
@@ -1946,16 +2222,33 @@ export async function getRegisteredUserAmounts(): Promise<{
   totalBalance: number;
   users: RegisteredUserAmount[];
 }> {
-  const { data, error } = await supabase
+  let rows: Record<string, unknown>[] | null = null;
+
+  const primary = await supabase
     .from('profiles')
-    .select('id, name, email, referral_code, account_tier, balance, is_banned')
+    .select('id, name, email, referral_code, account_tier, balance, is_banned, is_account_verified')
     .order('created_at', { ascending: false });
 
-  if (error) {
-    throw formatSupabaseError(error, 'Failed to load registered users.');
+  if (primary.error) {
+    const code = (primary.error as { code?: string }).code || '';
+    const msg = (primary.error.message || '').toLowerCase();
+    if (code === '42703' || msg.includes('is_account_verified')) {
+      const fallback = await supabase
+        .from('profiles')
+        .select('id, name, email, referral_code, account_tier, balance, is_banned')
+        .order('created_at', { ascending: false });
+      if (fallback.error) {
+        throw formatSupabaseError(fallback.error, 'Failed to load registered users.');
+      }
+      rows = (fallback.data || []) as Record<string, unknown>[];
+    } else {
+      throw formatSupabaseError(primary.error, 'Failed to load registered users.');
+    }
+  } else {
+    rows = (primary.data || []) as Record<string, unknown>[];
   }
 
-  const users: RegisteredUserAmount[] = (data || []).map((row, index) => ({
+  const users: RegisteredUserAmount[] = (rows || []).map((row, index) => ({
     id: String(row.id),
     name: typeof row.name === 'string' && row.name.trim() ? row.name : `Member #${index + 1}`,
     email: typeof row.email === 'string' ? row.email : '',
@@ -1963,6 +2256,7 @@ export async function getRegisteredUserAmounts(): Promise<{
     accountTier: typeof row.account_tier === 'string' ? row.account_tier : 'Starter',
     balance: toSafeNumber(row.balance, 0),
     isBanned: Boolean(row.is_banned),
+    isAccountVerified: Boolean(row.is_account_verified),
   }));
 
   const totalBalance = users.reduce((sum, u) => sum + u.balance, 0);
