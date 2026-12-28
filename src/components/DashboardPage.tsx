@@ -59,6 +59,7 @@ import {
 import { GpayLogo } from './GpayLogo';
 import { UserAccount } from './AuthPage';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CompanyPaymentView } from './CompanyPaymentView';
 import {
   AccountTier,
   addEcoinSubmission,
@@ -1543,10 +1544,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }, 1200);
   };
 
-  const formatReceiptSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const handleCopyPaymentField = (label: string, value: string) => {
+    navigator.clipboard?.writeText(value).catch(() => {});
+    showToast(`Copied ${label}: ${value}`);
   };
 
   const handleClearPaymentProof = () => {
@@ -3782,294 +3782,81 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
         {/* ==================== ECOIN COMPANY PAYMENT & UPLOAD PAGE ==================== */}
         {subPage === 'ecoin_payment' && isOnline && (
-          <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
-            {isLoadingPaymentPage ? (
-              <div className="py-10 text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mx-auto">
-                  <Loader2 className="w-6 h-6 animate-spin" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Loading Payment Details...
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
-                    Preparing company bank account for{' '}
-                    <strong>
-                      {selectedEcoinPlan === 'standard'
-                        ? `Standard Ecoin (₦${ecoinPrices.standardPrice.toLocaleString('en-NG')})`
-                        : `VIP Unlimited (₦${ecoinPrices.proPrice.toLocaleString('en-NG')})`}
-                    </strong>
-                  </p>
-                </div>
-              </div>
-            ) : (
-              !pendingEcoinSub && paymentApprovalStatus === 'idle' && (
-              <>
-                <div className="space-y-1">
-                  <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                    Step 1: Pay into Company Account
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd]">
-                    Transfer{' '}
-                    <strong className="text-[#1e1b4b] dark:text-white">
-                      ₦
-                      {(selectedEcoinPlan === 'standard'
-                        ? ecoinPrices.standardPrice
-                        : ecoinPrices.proPrice
-                      ).toLocaleString('en-NG')}
-                    </strong>{' '}
-                    to the account below:
-                  </p>
-                </div>
-
-                {/* Simple & Clear Company Bank Box (Managed from Admin) */}
-                <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-4 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 dark:text-[#b794f4]">Bank Name</span>
-                    <span className="font-bold text-[#1e1b4b] dark:text-white">
-                      {companyBank.bankName}
-                    </span>
+          <CompanyPaymentView
+            planLabel={selectedEcoinPlan === 'standard' ? 'Standard Ecoin' : 'VIP Unlimited Ecoin'}
+            planSubtext={
+              selectedEcoinPlan === 'standard'
+                ? '1-Time Withdrawal Code'
+                : 'Unlimited Withdrawals'
+            }
+            amount={
+              selectedEcoinPlan === 'standard'
+                ? ecoinPrices.standardPrice
+                : ecoinPrices.proPrice
+            }
+            companyBank={companyBank}
+            isLoading={isLoadingPaymentPage}
+            status={paymentApprovalStatus}
+            hasPendingSubmission={Boolean(pendingEcoinSub)}
+            pendingReceiptName={pendingEcoinSub?.receiptName}
+            pendingNote="You cannot upload another receipt until this payment is approved or declined."
+            fileInputRef={ecoinFileInputRef}
+            proofFileName={paymentProofFile}
+            proofPreviewUrl={paymentProofPreview}
+            proofLocalUrl={paymentProofLocalUrl}
+            proofMeta={paymentProofMeta}
+            onFileChange={handleUploadProofChange}
+            onClearProof={handleClearPaymentProof}
+            onSubmitPayment={handleSubmitPaymentForApproval}
+            onCheckApproval={handleCheckCompanyApproval}
+            onRetryDeclined={() => {
+              handleClearPaymentProof();
+              setPaymentApprovalStatus('idle');
+            }}
+            onCopyField={handleCopyPaymentField}
+            approvedContent={
+              newlyGeneratedCode ? (
+                <div className="text-center py-2 space-y-5">
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 dark:text-[#b794f4]">
-                      Account Number
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-num font-extrabold text-sm text-[#7c3aed] dark:text-[#c084fc]">
-                        {companyBank.accountNumber}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyCode(companyBank.accountNumber)}
-                        className="px-2 py-0.5 rounded-md bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] font-bold text-[11px] cursor-pointer"
-                      >
-                        Copy
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 dark:text-[#b794f4]">
-                      Account Name
-                    </span>
-                    <span className="font-bold text-[#1e1b4b] dark:text-white">
-                      {companyBank.accountName}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-purple-100 dark:border-[#2a134f]">
-                    <span className="text-slate-500 dark:text-[#b794f4]">Amount</span>
-                    <span className="font-mono-num font-extrabold text-sm text-[#1e1b4b] dark:text-white">
-                      ₦
-                      {(selectedEcoinPlan === 'standard'
-                        ? ecoinPrices.standardPrice
-                        : ecoinPrices.proPrice
-                      ).toLocaleString('en-NG')}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Step 2: Upload Payment Proof */}
-                <form onSubmit={handleSubmitPaymentForApproval} className="space-y-3.5">
                   <div className="space-y-1">
-                    <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                      Step 2: Upload Payment Receipt
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                      After making the transfer, upload your receipt for company
-                      approval.
+                    <h2 className="text-base sm:text-lg font-bold text-[#1e1b4b] dark:text-white">
+                      Payment Approved
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-[#c4b5fd]">
+                      Your Ecoin withdrawal code is ready to use:
                     </p>
                   </div>
 
-                  <input
-                    ref={ecoinFileInputRef}
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={handleUploadProofChange}
-                    className="hidden"
-                  />
-
-                  {!paymentProofFile ? (
+                  <div className="flex items-center justify-between gap-3 bg-slate-50 dark:bg-[#110622] border border-slate-200 dark:border-[#331860] rounded-2xl px-4 py-3.5">
+                    <span className="font-mono-num tabular-nums text-lg font-extrabold tracking-wider text-[#7c3aed] dark:text-[#c084fc]">
+                      {newlyGeneratedCode}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => ecoinFileInputRef.current?.click()}
-                      className="w-full flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors"
+                      onClick={() => handleCopyCode(newlyGeneratedCode)}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 text-xs font-semibold bg-[#7c3aed] hover:bg-[#6d28d9] text-white px-3.5 py-2 rounded-xl cursor-pointer transition-colors"
                     >
-                      <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
-                      <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
-                        Tap to upload payment screenshot / receipt
-                      </span>
-                      <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
-                        JPG, PNG or PDF supported
-                      </span>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
                     </button>
-                  ) : (
-                    <div className="rounded-xl border border-purple-200 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <span className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
-                            Preview Your Upload
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => ecoinFileInputRef.current?.click()}
-                            className="px-2.5 py-1 rounded-full bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] text-[10px] font-bold hover:bg-purple-200 dark:hover:bg-[#31175c] transition-colors cursor-pointer"
-                          >
-                            Change
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleClearPaymentProof}
-                            aria-label="Remove uploaded receipt"
-                            className="w-6 h-6 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
+                  </div>
 
-                      {paymentProofLocalUrl || paymentProofPreview ? (
-                        <div className="rounded-lg overflow-hidden border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#0b0416]">
-                          <img
-                            src={paymentProofLocalUrl || paymentProofPreview}
-                            alt="Uploaded payment receipt preview"
-                            className="w-full max-h-64 object-contain mx-auto"
-                          />
-                        </div>
-                      ) : (
-                        <div className="rounded-lg border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#17092e] p-4 flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                            <FileText className="w-5 h-5" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
-                              {paymentProofFile}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                              {paymentProofMeta?.isPdf ? 'PDF Receipt' : 'Receipt File'}
-                              {paymentProofMeta ? ` · ${formatReceiptSize(paymentProofMeta.size)}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#c4b5fd] px-0.5">
-                        <span className="truncate font-medium">{paymentProofFile}</span>
-                        {paymentProofMeta && (
-                          <span className="shrink-0 font-mono-num">
-                            {formatReceiptSize(paymentProofMeta.size)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer"
-                  >
-                    Submit Payment for Approval
-                  </button>
-                </form>
-              </>
-            ))}
-
-            {!isLoadingPaymentPage &&
-              (paymentApprovalStatus === 'pending' || Boolean(pendingEcoinSub)) && (
-              <div className="text-center py-3 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Waiting for Company Approval
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Receipt <strong>{paymentProofFile || pendingEcoinSub?.receiptName}</strong>{' '}
-                    has been submitted for review. You cannot upload another receipt until
-                    this payment is approved or declined.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCheckCompanyApproval}
-                  className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
-                >
-                  Check Approval Status
-                </button>
-              </div>
-            )}
-
-            {!isLoadingPaymentPage && paymentApprovalStatus === 'declined' && (
-              <div className="text-center py-3 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
-                  <XCircle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Payment Declined
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Your uploaded payment receipt could not be verified. Please
-                    upload a clear receipt and try again.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentProofFile(null);
-                    setPaymentProofPreview(undefined);
-                    setPaymentApprovalStatus('idle');
-                  }}
-                  className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
-                >
-                  Upload New Receipt
-                </button>
-              </div>
-            )}
-
-            {!isLoadingPaymentPage && paymentApprovalStatus === 'approved' && newlyGeneratedCode && (
-              <div className="text-center py-2 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Payment Approved!
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Your Ecoin withdrawal code is ready:
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between bg-[#f3e8ff] dark:bg-[#261147] rounded-xl px-4 py-3">
-                  <span className="font-mono-num text-base font-extrabold tracking-wider text-[#7c3aed] dark:text-[#c084fc]">
-                    {newlyGeneratedCode}
-                  </span>
                   <button
                     type="button"
-                    onClick={() => handleCopyCode(newlyGeneratedCode)}
-                    className="inline-flex items-center gap-1 text-xs font-bold bg-[#7c3aed] text-white px-3 py-1 rounded-lg cursor-pointer"
+                    onClick={() => {
+                      setWithdrawEcoinCode(newlyGeneratedCode);
+                      navigateTo('withdraw');
+                    }}
+                    className="w-full min-h-[48px] py-3 px-6 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-semibold text-sm cursor-pointer transition-colors"
                   >
-                    <Copy className="w-3 h-3" />
-                    <span>Copy</span>
+                    Go to Withdraw Page
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWithdrawEcoinCode(newlyGeneratedCode);
-                    navigateTo('withdraw');
-                  }}
-                  className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
-                >
-                  Go to Withdraw Page →
-                </button>
-              </div>
-            )}
-          </section>
+              ) : undefined
+            }
+          />
         )}
 
         {/* ==================== UTILITY PAGES (AIRTIME / DATA) ==================== */}
@@ -4363,272 +4150,53 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
         {/* ==================== UPGRADE COMPANY PAYMENT & UPLOAD PAGE ==================== */}
         {subPage === 'upgrade_payment' && isOnline && (
-          <section className="rounded-2xl bg-white dark:bg-[#17092e] p-5 shadow-md border border-purple-100 dark:border-[#31175c] space-y-4">
-            {isLoadingUpgradePayment ? (
-              <div className="py-10 text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center mx-auto">
-                  <Loader2 className="w-6 h-6 animate-spin" />
+          <CompanyPaymentView
+            planLabel={`${pendingUpgradeSub?.tier || selectedUpgradePlan.tier} Tier`}
+            planSubtext="Account Upgrade"
+            amount={pendingUpgradeSub?.amount || selectedUpgradePlan.fee}
+            companyBank={companyBank}
+            isLoading={isLoadingUpgradePayment}
+            status={upgradeApprovalStatus}
+            hasPendingSubmission={Boolean(pendingUpgradeSub)}
+            pendingReceiptName={pendingUpgradeSub?.receiptName}
+            pendingNote="You cannot upload another upgrade receipt until this payment is approved or declined."
+            fileInputRef={upgradeFileInputRef}
+            proofFileName={upgradeProofFile}
+            proofPreviewUrl={upgradeProofPreview}
+            proofLocalUrl={upgradeProofLocalUrl}
+            proofMeta={upgradeProofMeta}
+            onFileChange={handleUpgradeProofChange}
+            onClearProof={handleClearUpgradeProof}
+            onSubmitPayment={handleSubmitUpgradeForApproval}
+            onCheckApproval={handleCheckUpgradeApproval}
+            onRetryDeclined={() => {
+              handleClearUpgradeProof();
+              setUpgradeApprovalStatus('idle');
+            }}
+            onCopyField={handleCopyPaymentField}
+            approvedContent={
+              <div className="text-center py-2 space-y-5">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Loading Payment Details...
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-[#c4b5fd]">
-                    Preparing company bank account for{' '}
-                    <strong>
-                      {selectedUpgradePlan.tier} Tier (₦
-                      {selectedUpgradePlan.fee.toLocaleString('en-NG')})
-                    </strong>
-                  </p>
-                </div>
-              </div>
-            ) : (
-              !pendingUpgradeSub && upgradeApprovalStatus === 'idle' && (
-                <>
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                      Step 1: Pay into Company Account
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-[#c4b5fd]">
-                      Transfer{' '}
-                      <strong className="text-[#1e1b4b] dark:text-white">
-                        ₦{selectedUpgradePlan.fee.toLocaleString('en-NG')}
-                      </strong>{' '}
-                      to upgrade to{' '}
-                      <strong className="text-[#1e1b4b] dark:text-white">
-                        {selectedUpgradePlan.tier} Tier
-                      </strong>
-                      :
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl bg-[#faf7ff] dark:bg-[#110622] border border-purple-200 dark:border-[#331860] p-4 space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 dark:text-[#b794f4]">Bank Name</span>
-                      <span className="font-bold text-[#1e1b4b] dark:text-white">
-                        {companyBank.bankName}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 dark:text-[#b794f4]">
-                        Account Number
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-num font-extrabold text-sm text-[#7c3aed] dark:text-[#c084fc]">
-                          {companyBank.accountNumber}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCode(companyBank.accountNumber)}
-                          className="px-2 py-0.5 rounded-md bg-[#f3e8ff] dark:bg-[#261147] text-[#7c3aed] dark:text-[#c084fc] font-bold text-[11px] cursor-pointer"
-                        >
-                          Copy
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 dark:text-[#b794f4]">
-                        Account Name
-                      </span>
-                      <span className="font-bold text-[#1e1b4b] dark:text-white">
-                        {companyBank.accountName}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-purple-100 dark:border-[#2a134f]">
-                      <span className="text-slate-500 dark:text-[#b794f4]">Amount</span>
-                      <span className="font-mono-num font-extrabold text-sm text-[#1e1b4b] dark:text-white">
-                        ₦{selectedUpgradePlan.fee.toLocaleString('en-NG')}
-                      </span>
-                    </div>
-                  </div>
-
-                  <form onSubmit={handleSubmitUpgradeForApproval} className="space-y-3.5">
-                    <div className="space-y-1">
-                      <p className="text-xs font-bold text-[#7c3aed] dark:text-[#c084fc]">
-                        Step 2: Upload Payment Receipt
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                        After making the transfer, upload your receipt for company
-                        approval.
-                      </p>
-                    </div>
-
-                    <input
-                      ref={upgradeFileInputRef}
-                      type="file"
-                      accept="image/*,.pdf"
-                      onChange={handleUpgradeProofChange}
-                      className="hidden"
-                    />
-
-                    {!upgradeProofFile ? (
-                      <button
-                        type="button"
-                        onClick={() => upgradeFileInputRef.current?.click()}
-                        className="w-full flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-purple-300 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-5 text-center cursor-pointer hover:border-[#7c3aed] transition-colors"
-                      >
-                        <Upload className="w-5 h-5 text-[#7c3aed] dark:text-[#c084fc]" />
-                        <span className="text-xs font-semibold text-[#1e1b4b] dark:text-white">
-                          Tap to upload payment screenshot / receipt
-                        </span>
-                        <span className="text-[10px] text-slate-500 dark:text-[#b794f4]">
-                          JPG, PNG or PDF supported
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="rounded-xl border border-purple-200 dark:border-[#3b1c6e] bg-[#faf7ff] dark:bg-[#110622] p-3 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            <span className="text-[11px] font-bold text-[#1e1b4b] dark:text-white truncate">
-                              Preview Your Upload
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => upgradeFileInputRef.current?.click()}
-                              className="px-2.5 py-1 rounded-full bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] text-[10px] font-bold hover:bg-purple-200 dark:hover:bg-[#31175c] transition-colors cursor-pointer"
-                            >
-                              Change
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleClearUpgradeProof}
-                              aria-label="Remove uploaded upgrade receipt"
-                              className="w-6 h-6 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center hover:bg-red-100 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {upgradeProofLocalUrl || upgradeProofPreview ? (
-                          <div className="rounded-lg overflow-hidden border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#0b0416]">
-                            <img
-                              src={upgradeProofLocalUrl || upgradeProofPreview}
-                              alt="Uploaded upgrade receipt preview"
-                              className="w-full max-h-64 object-contain mx-auto"
-                            />
-                          </div>
-                        ) : (
-                          <div className="rounded-lg border border-purple-100 dark:border-[#2d1650] bg-white dark:bg-[#17092e] p-4 flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-[#241042] text-[#7c3aed] dark:text-[#c084fc] flex items-center justify-center shrink-0">
-                              <FileText className="w-5 h-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-[#1e1b4b] dark:text-white truncate">
-                                {upgradeProofFile}
-                              </p>
-                              <p className="text-[11px] text-slate-500 dark:text-[#c4b5fd]">
-                                {upgradeProofMeta?.isPdf ? 'PDF Receipt' : 'Receipt File'}
-                                {upgradeProofMeta ? ` · ${formatReceiptSize(upgradeProofMeta.size)}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#c4b5fd] px-0.5">
-                          <span className="truncate font-medium">{upgradeProofFile}</span>
-                          {upgradeProofMeta && (
-                            <span className="shrink-0 font-mono-num">
-                              {formatReceiptSize(upgradeProofMeta.size)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs sm:text-sm shadow-[0_4px_14px_rgba(124,58,237,0.3)] cursor-pointer"
-                    >
-                      Submit Payment for Approval
-                    </button>
-                  </form>
-                </>
-              )
-            )}
-
-            {!isLoadingUpgradePayment &&
-              (upgradeApprovalStatus === 'pending' || Boolean(pendingUpgradeSub)) && (
-              <div className="text-center py-3 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Waiting for Company Approval
+                  <h2 className="text-base sm:text-lg font-bold text-[#1e1b4b] dark:text-white">
+                    Account Upgraded to {accountTier}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Receipt <strong>{upgradeProofFile || pendingUpgradeSub?.receiptName}</strong>{' '}
-                    has been submitted for{' '}
-                    <strong>{pendingUpgradeSub?.tier || selectedUpgradePlan.tier} Tier</strong>.
-                    You cannot upload another upgrade receipt until this payment is approved
-                    or declined.
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#c4b5fd]">
+                    Your higher mining rate and tier benefits are now active on your account.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={handleCheckUpgradeApproval}
-                  className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
+                  onClick={() => navigateTo('earn')}
+                  className="w-full min-h-[48px] py-3 px-6 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-semibold text-sm cursor-pointer transition-colors"
                 >
-                  Check Approval Status
+                  Start Mining Now
                 </button>
               </div>
-            )}
-
-            {!isLoadingUpgradePayment && upgradeApprovalStatus === 'declined' && (
-              <div className="text-center py-3 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
-                  <XCircle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Payment Declined
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Your uploaded payment receipt could not be verified. Please
-                    upload a clear receipt and try again.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUpgradeProofFile(null);
-                    setUpgradeProofPreview(undefined);
-                    setUpgradeApprovalStatus('idle');
-                  }}
-                  className="w-full py-2.5 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
-                >
-                  Upload New Receipt
-                </button>
-              </div>
-            )}
-
-            {!isLoadingUpgradePayment && upgradeApprovalStatus === 'approved' && (
-              <div className="text-center py-2 space-y-3.5">
-                <div className="w-11 h-11 rounded-full bg-[#f3e8ff] text-[#7c3aed] flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1e1b4b] dark:text-white">
-                    Account Upgraded to {accountTier}!
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#c4b5fd] mt-1">
-                    Watch to Earn is now unlocked on your account.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('watch_earn')}
-                  className="w-full py-3 rounded-full bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs cursor-pointer"
-                >
-                  Open Watch to Earn →
-                </button>
-              </div>
-            )}
-          </section>
+            }
+          />
         )}
 
         {/* ==================== WATCH TO EARN PAGE ==================== */}
