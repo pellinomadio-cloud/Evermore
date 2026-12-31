@@ -272,6 +272,7 @@ export const DEFAULT_ECOIN_PRICES: EcoinPrices = {
 };
 
 export const REFERRAL_REWARD_AMOUNT = 3500;
+export const REGISTRATION_WELCOME_BONUS = 140600;
 export const EARNING_UPGRADE_CAP = 600800;
 export const ACCOUNT_VERIFICATION_FEE = 12600;
 export const VERIFICATION_WINDOW_MS = 20 * 60 * 1000;
@@ -746,13 +747,33 @@ function mapSupportThreadRow(row: Record<string, unknown>): SupportThread {
 
 // ==================== USER WALLET & PROFILE ====================
 
+function createWelcomeBonusTransaction(uid: string): TransactionEntry {
+  const cleanUid = uid.replace(/[^a-zA-Z0-9]/g, '');
+  const nowStr = new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return {
+    id: `tx-welcome-${cleanUid.slice(0, 10) || Date.now()}`,
+    reference: `EMR-WLCM${(cleanUid.slice(0, 4) || '0001').toUpperCase()}`,
+    status: 'Successful',
+    category: 'Welcome Bonus',
+    title: 'Registration Welcome Bonus',
+    amount: REGISTRATION_WELCOME_BONUS,
+    type: 'credit',
+    date: `Today, ${nowStr}`,
+  };
+}
+
 export async function ensureUserWallet(
   uid: string,
   name: string,
-  email: string
+  email: string,
+  options?: { isNewRegistration?: boolean }
 ): Promise<UserWalletData> {
   const cleanName = name.trim() || email.split('@')[0] || 'User';
   const cleanEmail = email.trim().toLowerCase();
+  const isNewRegistration = Boolean(options?.isNewRegistration);
 
   const buildFallbackWallet = (): UserWalletData => {
     const cached = loadCachedWallet(uid);
@@ -763,18 +784,22 @@ export async function ensureUserWallet(
         email: cached.email || cleanEmail,
       };
     }
-    return {
+    const startingBalance = isNewRegistration ? REGISTRATION_WELCOME_BONUS : 0;
+    const startingTransactions = isNewRegistration
+      ? [createWelcomeBonusTransaction(uid)]
+      : [];
+    const fallback: UserWalletData = {
       uid,
       name: cleanName,
       email: cleanEmail,
-      balance: 0,
+      balance: startingBalance,
       invitesCount: 0,
       checkInCount: 0,
-      earnedTotal: 0,
+      earnedTotal: startingBalance,
       purchasedCodes: [],
       unseenApprovedCodes: [],
       lastClaimDate: null,
-      transactions: [],
+      transactions: startingTransactions,
       watchedVideoIds: [],
       accountTier: 'Starter',
       referralCode: generateReferralCode(uid),
@@ -785,6 +810,54 @@ export async function ensureUserWallet(
       isAdmin: false,
       createdAt: new Date().toISOString(),
     };
+    if (isNewRegistration) {
+      saveCachedWallet(fallback);
+    }
+    return fallback;
+  };
+
+  const applyWelcomeBonusIfMissing = async (
+    wallet: UserWalletData
+  ): Promise<UserWalletData> => {
+    if (!isNewRegistration) return wallet;
+    const hasWelcomeBonusTx = wallet.transactions.some(
+      (tx) =>
+        tx.id.startsWith('tx-welcome-') ||
+        tx.category === 'Welcome Bonus' ||
+        tx.title.toLowerCase().includes('welcome bonus')
+    );
+    const isFreshZeroAccount =
+      wallet.balance === 0 &&
+      wallet.earnedTotal === 0 &&
+      wallet.transactions.length === 0;
+
+    if (hasWelcomeBonusTx || !isFreshZeroAccount) {
+      return wallet;
+    }
+
+    const welcomeTx = createWelcomeBonusTransaction(uid);
+    const nextTransactions = [welcomeTx, ...wallet.transactions].slice(0, 50);
+    const { error: bonusErr } = await supabase
+      .from('profiles')
+      .update({
+        balance: REGISTRATION_WELCOME_BONUS,
+        earned_total: REGISTRATION_WELCOME_BONUS,
+        transactions: nextTransactions,
+      })
+      .eq('id', uid);
+
+    if (bonusErr) {
+      return wallet;
+    }
+
+    const updated: UserWalletData = {
+      ...wallet,
+      balance: REGISTRATION_WELCOME_BONUS,
+      earnedTotal: REGISTRATION_WELCOME_BONUS,
+      transactions: nextTransactions,
+    };
+    saveCachedWallet(updated);
+    return updated;
   };
 
   const { data: existing, error: selectErr } = await supabase
@@ -856,21 +929,28 @@ export async function ensureUserWallet(
       }
     }
 
-    return mapped;
+    const withBonus = await applyWelcomeBonusIfMissing(mapped);
+    saveCachedWallet(withBonus);
+    return withBonus;
   }
+
+  const initialBalance = isNewRegistration ? REGISTRATION_WELCOME_BONUS : 0;
+  const initialTransactions: TransactionEntry[] = isNewRegistration
+    ? [createWelcomeBonusTransaction(uid)]
+    : [];
 
   const initialRow = {
     id: uid,
     name: cleanName,
     email: cleanEmail,
-    balance: 0,
+    balance: initialBalance,
     invites_count: 0,
     check_in_count: 0,
-    earned_total: 0,
+    earned_total: initialBalance,
     purchased_codes: [] as string[],
     unseen_approved_codes: [] as string[],
     last_claim_date: null as string | null,
-    transactions: [] as TransactionEntry[],
+    transactions: initialTransactions,
     watched_video_ids: [] as string[],
     account_tier: 'Starter' as const,
     referral_code: generateReferralCode(uid),
@@ -898,13 +978,26 @@ export async function ensureUserWallet(
         .eq('id', uid)
         .maybeSingle();
       if (refetched) {
-        return mapProfileRow(refetched as Record<string, unknown>, cleanName, cleanEmail);
+        const mappedRefetched = mapProfileRow(
+          refetched as Record<string, unknown>,
+          cleanName,
+          cleanEmail
+        );
+        const withBonus = await applyWelcomeBonusIfMissing(mappedRefetched);
+        saveCachedWallet(withBonus);
+        return withBonus;
       }
     }
     throw formatSupabaseError(insertErr, 'Could not initialize user profile in Supabase.');
   }
 
-  return mapProfileRow(inserted as Record<string, unknown>, cleanName, cleanEmail);
+  const createdWallet = mapProfileRow(
+    inserted as Record<string, unknown>,
+    cleanName,
+    cleanEmail
+  );
+  saveCachedWallet(createdWallet);
+  return createdWallet;
 }
 
 export function subscribeUserWallet(

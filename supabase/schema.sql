@@ -192,7 +192,7 @@ begin
 end;
 $$;
 
--- Auto-create public.profiles row whenever a new user signs up in auth.users
+-- Auto-create public.profiles row with ₦140,600 registration welcome bonus whenever a new user signs up
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -203,6 +203,9 @@ declare
   v_name text;
   v_email text;
   v_ref_code text;
+  v_welcome_bonus constant numeric := 140600;
+  v_clean_uid text := replace(new.id::text, '-', '');
+  v_welcome_tx jsonb;
 begin
   v_email := lower(coalesce(new.email, ''));
   v_name := nullif(trim(coalesce(new.raw_user_meta_data ->> 'full_name', '')), '');
@@ -211,8 +214,39 @@ begin
   end if;
   v_ref_code := public.generate_evermore_referral_code(new.id);
 
-  insert into public.profiles (id, name, email, referral_code, created_at)
-  values (new.id, v_name, v_email, v_ref_code, coalesce(new.created_at, now()))
+  v_welcome_tx := jsonb_build_array(
+    jsonb_build_object(
+      'id', 'tx-welcome-' || substr(v_clean_uid, 1, 10),
+      'reference', 'EMR-WLCM' || upper(substr(v_clean_uid, 1, 4)),
+      'status', 'Successful',
+      'category', 'Welcome Bonus',
+      'title', 'Registration Welcome Bonus',
+      'amount', v_welcome_bonus,
+      'type', 'credit',
+      'date', to_char(coalesce(new.created_at, now()), 'Mon DD, HH24:MI')
+    )
+  );
+
+  insert into public.profiles (
+    id,
+    name,
+    email,
+    balance,
+    earned_total,
+    transactions,
+    referral_code,
+    created_at
+  )
+  values (
+    new.id,
+    v_name,
+    v_email,
+    v_welcome_bonus,
+    v_welcome_bonus,
+    v_welcome_tx,
+    v_ref_code,
+    coalesce(new.created_at, now())
+  )
   on conflict (id) do nothing;
 
   return new;

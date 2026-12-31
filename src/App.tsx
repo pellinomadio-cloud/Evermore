@@ -123,11 +123,17 @@ export default function App() {
         setAuthReady(true);
 
         try {
+          const hasPendingWelcomeBonus =
+            supaUser.user_metadata?.pending_welcome_bonus === true;
           const wallet = await ensureUserWallet(
             supaUser.id,
             fallbackName,
-            supaUser.email
+            supaUser.email,
+            { isNewRegistration: hasPendingWelcomeBonus }
           );
+          if (hasPendingWelcomeBonus) {
+            void supabase.auth.updateUser({ data: { pending_welcome_bonus: false } });
+          }
 
           // Apply any deferred referral code stored in user metadata (e.g. after email verification)
           const pendingRef = getMetadataString(supaUser, 'pending_referral_code');

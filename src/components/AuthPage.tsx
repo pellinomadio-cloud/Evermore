@@ -15,6 +15,7 @@ import {
   applyReferralReward,
   deriveAuthPassword,
   ensureUserWallet,
+  REGISTRATION_WELCOME_BONUS,
   setRegistrationState,
 } from '../utils/evermoreStore';
 import { GpayLogo } from './GpayLogo';
@@ -196,6 +197,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             data: {
               full_name: trimmedName,
               pending_referral_code: cleanRefCode || null,
+              pending_welcome_bonus: true,
             },
           },
         });
@@ -218,13 +220,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         // If Email Confirmation is enabled on the Supabase project, no active session is returned yet
         if (!data.session) {
           setInfoMessage(
-            'Account created! Please check your email inbox to confirm your account, then log in.'
+            `Account created! Confirm your email inbox to log in and receive your ₦${REGISTRATION_WELCOME_BONUS.toLocaleString('en-NG')} welcome bonus.`
           );
           setMode('login');
           return;
         }
 
-        const wallet = await ensureUserWallet(supaUser.id, trimmedName, trimmedEmail);
+        const wallet = await ensureUserWallet(supaUser.id, trimmedName, trimmedEmail, {
+          isNewRegistration: true,
+        });
+        void supabase.auth.updateUser({ data: { pending_welcome_bonus: false } });
         if (cleanRefCode) {
           await applyReferralReward(supaUser.id, trimmedName, cleanRefCode);
         }
@@ -280,11 +285,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             ? supaUser.user_metadata.full_name
             : '';
 
+        const hasPendingWelcomeBonus = supaUser.user_metadata?.pending_welcome_bonus === true;
         const wallet = await ensureUserWallet(
           supaUser.id,
           metaName || trimmedEmail.split('@')[0],
-          trimmedEmail
+          trimmedEmail,
+          { isNewRegistration: hasPendingWelcomeBonus }
         );
+        if (hasPendingWelcomeBonus) {
+          void supabase.auth.updateUser({ data: { pending_welcome_bonus: false } });
+        }
 
         const pendingRef =
           typeof supaUser.user_metadata?.pending_referral_code === 'string'
@@ -341,6 +351,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 ? 'Enter your name, email, and a 4-digit password.'
                 : 'Sign in with your email and 4-digit password.'}
             </p>
+            {mode === 'register' && (
+              <div className="mt-3 w-full rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-center gap-1.5 font-semibold">
+                <Gift className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  New accounts receive{' '}
+                  <strong className="font-mono-num font-extrabold">
+                    ₦{REGISTRATION_WELCOME_BONUS.toLocaleString('en-NG')}
+                  </strong>{' '}
+                  welcome bonus!
+                </span>
+              </div>
+            )}
           </div>
 
           {infoMessage && (
